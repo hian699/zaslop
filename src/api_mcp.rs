@@ -263,7 +263,7 @@ pub async fn handle_mcp_request_bound(
             "result": {
                 "protocolVersion": "2024-11-05",
                 "serverInfo": {
-                    "name": "ctdozlite-mcp",
+                    "name": "zaslop-mcp",
                     "version": env!("CARGO_PKG_VERSION")
                 },
                 "capabilities": {
@@ -363,7 +363,7 @@ pub async fn handle_mcp_request_bound(
                 "tools": [
                     {
                         "name": "zalo_status",
-                        "description": "Kiểm tra trạng thái phiên đăng nhập ctdozlite và thống kê dữ liệu cục bộ",
+                        "description": "Kiểm tra trạng thái phiên đăng nhập Zaslop và thống kê dữ liệu cục bộ",
                         "inputSchema": {
                             "type": "object",
                             "properties": {}
@@ -554,7 +554,7 @@ async fn execute_tool_call(
                 200,
                 json!({
                     "ok": true,
-                    "app": "ctdozlite",
+                    "app": "zaslop",
                     "version": env!("CARGO_PKG_VERSION"),
                     "logged_in": logged_in,
                     "uin": uin,
@@ -861,7 +861,7 @@ async fn execute_tool_call(
     }
 }
 
-/// Run the MCP JSON-RPC 2.0 server over `stdin`/`stdout` (`ctdozlite --mcp`).
+/// Run the MCP JSON-RPC 2.0 server over `stdin`/`stdout` (`zaslop --mcp`).
 pub async fn run_mcp_stdio_server(session: Arc<Mutex<Session>>, db_path: &str) -> Result<()> {
     run_mcp_stdio_server_bound(session, db_path, None).await
 }
@@ -1209,10 +1209,11 @@ pub async fn run_local_http_server(
     port: u16,
     db_path: String,
 ) -> Result<()> {
-    let expected_token = std::env::var("CTDOZLITE_API_TOKEN")
+    let expected_token = std::env::var("ZASLOP_API_TOKEN")
+        .or_else(|_| std::env::var("CTDOZLITE_API_TOKEN"))
         .ok()
         .filter(|s| !s.trim().is_empty())
-        .ok_or_else(|| anyhow::anyhow!("Cần đặt CTDOZLITE_API_TOKEN để bật REST/MCP HTTP"))?;
+        .ok_or_else(|| anyhow::anyhow!("Cần đặt ZASLOP_API_TOKEN để bật REST/MCP HTTP"))?;
     let bind_addr = format!("127.0.0.1:{port}");
     let listener = TcpListener::bind(&bind_addr).await?;
 

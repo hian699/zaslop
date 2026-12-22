@@ -170,6 +170,8 @@ impl ZaloGuiApp {
                             self.status_msg = "Đang bỏ thả cảm xúc…".into();
                             if let Some(tx) = WORKER_TX.get() {
                                 let _ = tx.send(WorkerCmd::React {
+                                    uin: self.user_uin.clone(),
+                                    epoch: crate::account_manager::account_epoch(),
                                     to_id: thread_id.clone(),
                                     is_group: self.threads[thread_idx].is_group,
                                     msg: msg.clone(),

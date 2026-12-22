@@ -1565,7 +1565,7 @@ fn print_image_windows(
     let border_t = (dpi_x / 180).clamp(1, 3) as i32;
 
     let clean_doc = if doc_name.trim().is_empty() {
-        "ctdozlite - In ảnh"
+        "Zaslop - In ảnh"
     } else {
         doc_name.trim()
     };
@@ -1734,13 +1734,13 @@ fn print_image_cups(
     }
     let png_bytes = encode_rgb_png(&page)?;
     let safe_title = if doc_name.trim().is_empty() {
-        "ctdozlite-image"
+        "zaslop-image"
     } else {
         doc_name.trim()
     };
 
     let unique_id = format!(
-        "ctdozlite_print_{}_{}.png",
+        "zaslop_print_{}_{}.png",
         std::process::id(),
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)

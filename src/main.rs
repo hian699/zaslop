@@ -30,7 +30,7 @@ fn run_async<F: std::future::Future<Output = Result<()>>>(fut: F) -> Result<()> 
 fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.iter().any(|a| a == "--version" || a == "-V") {
-        println!("ctdozlite v{}", env!("CARGO_PKG_VERSION"));
+        println!("Zaslop v{}", env!("CARGO_PKG_VERSION"));
         return Ok(());
     }
     if args.iter().any(|a| a == "--check-update") {
@@ -140,7 +140,7 @@ fn main() -> Result<()> {
                     anyhow::bail!("--auth set <key>: thiếu key");
                 }
                 auth::keychain_set(key.trim())?;
-                println!("Đã lưu key vào OS keychain (ctdozlite/llm-api-key).");
+                println!("Đã lưu key vào OS keychain (zaslop/llm-api-key).");
                 return Ok(());
             }
             "clear" => {
@@ -197,10 +197,8 @@ fn main() -> Result<()> {
                 .find_map(|a| a.strip_prefix("--proxy=").map(str::to_string))
         });
 
-    // Only flips a flag; set early so single-instance errors below are logged in dev mode.
     logger::init(dev_mode);
 
-    // Checked before `--logout` so a second launch cannot delete the running GUI's session.
     let launches_gui = LaunchFlags {
         gui: force_gui,
         tui: force_tui,
@@ -213,7 +211,6 @@ fn main() -> Result<()> {
         phone: args.iter().any(|a| a.starts_with("--phone")),
     }
     .launches_gui();
-    // Held until exit; the kernel releases the lock when this process ends.
     let mut instance_guard = None;
     // `--logout` also probes the lock, even in a headless mode, so it never deletes the
     // session of a GUI that is running on the same data folder.
@@ -227,14 +224,14 @@ fn main() -> Result<()> {
                 }
             }
             Ok(single_instance::Acquired::AlreadyRunning) if !launches_gui => {
-                eprintln!("ctdozlite đang chạy: hãy thoát ứng dụng trước khi đăng xuất.");
+                eprintln!("Zaslop đang chạy: hãy thoát ứng dụng trước khi đăng xuất.");
                 return Ok(());
             }
             Ok(single_instance::Acquired::AlreadyRunning) => {
                 // This process exits right away, so the in-memory log would lose it.
                 match single_instance::notify_running(here) {
-                    Ok(()) => println!("ℹ️ ctdozlite đang chạy, đã mở lại cửa sổ hiện có."),
-                    Err(err) => eprintln!("ctdozlite: không gọi được cửa sổ đang chạy: {err}"),
+                    Ok(()) => println!("ℹ️ Zaslop đang chạy, đã mở lại cửa sổ hiện có."),
+                    Err(err) => eprintln!("Zaslop: không gọi được cửa sổ đang chạy: {err}"),
                 }
                 return Ok(());
             }
@@ -281,7 +278,11 @@ fn main() -> Result<()> {
         }
     }
 
-    let session_restored = if !force_logout {
+    #[cfg(windows)]
+    let restore_at_startup = !launches_gui || zalo_rust::winui::remember_login_at_startup();
+    #[cfg(not(windows))]
+    let restore_at_startup = true;
+    let session_restored = if !force_logout && restore_at_startup {
         if let Ok(_) = s.load_from_file("session.json") {
             if let Some(li) = &s.login {
                 let name = if li.display_name.is_empty() {
@@ -353,12 +354,15 @@ fn main() -> Result<()> {
             return run_async(api_mcp::run_local_http_server(shared, port, cli_db));
         }
         if launch_gui {
-            std::env::set_var("CTDOZLITE_API_PORT", port.to_string());
+            std::env::set_var("ZASLOP_API_PORT", port.to_string());
         }
     }
 
     if launch_gui {
-        println!("🚀 Đang khởi chạy giao diện đồ họa ctdozlite (egui)…");
+        #[cfg(target_os = "windows")]
+        println!("Đang khởi chạy giao diện WinUI 3 của Zaslop…");
+        #[cfg(not(target_os = "windows"))]
+        println!("🚀 Đang khởi chạy giao diện đồ họa Zaslop (egui)…");
         #[cfg(target_os = "windows")]
         if dev_mode {
             #[link(name = "kernel32")]
@@ -369,47 +373,52 @@ fn main() -> Result<()> {
                 let _ = AttachConsole(0xFFFF_FFFF); // ATTACH_PARENT_PROCESS
             }
         }
-        let mut viewport = eframe::egui::ViewportBuilder::default()
-            .with_app_id("ctdozlite")
-            .with_decorations(false)
-            .with_inner_size([1020.0, 700.0])
-            .with_min_inner_size([480.0, 360.0])
-            .with_title("ctdozlite");
-        if let Some(icon) = gui::load_app_icon() {
-            viewport = viewport.with_icon(std::sync::Arc::new(icon));
-        }
-        let native_options = eframe::NativeOptions {
-            viewport,
-            ..Default::default()
-        };
-
         let startup_uin = s.login.as_ref().map(|l| l.uin.as_str()).unwrap_or("");
         account_manager::set_active_uin(startup_uin);
         if !startup_uin.is_empty() {
             let _ = account_manager::save_current_account_snapshot(startup_uin);
         }
 
-        let app_session = s;
-        // Borrowed, not moved: the guard (and its lock) must outlive the creator closure.
-        let show_target = instance_guard.as_mut();
-        let res = eframe::run_native(
-            "ctdozlite",
-            native_options,
-            Box::new(move |cc| {
-                if let Some(guard) = show_target {
-                    let ctx = cc.egui_ctx.clone();
-                    guard.spawn_show_listener(move || single_instance::show_window(&ctx));
-                }
-                Ok(Box::new(gui::ZaloGuiApp::new(
-                    cc,
-                    app_session,
-                    dev_mode,
-                    Vec::new(),
-                )))
-            }),
-        )
-        .map_err(|e| {
-            let raw = e.to_string();
+        #[cfg(target_os = "windows")]
+        let gui_result = {
+            if let Some(guard) = instance_guard.as_mut() {
+                guard.spawn_show_listener(single_instance::request_show);
+            }
+            zalo_rust::winui::run(s, dev_mode).map_err(|err| err.to_string())
+        };
+        #[cfg(not(target_os = "windows"))]
+        let gui_result = {
+            let mut viewport = eframe::egui::ViewportBuilder::default()
+                .with_app_id("zaslop")
+                .with_decorations(false)
+                .with_inner_size([1020.0, 700.0])
+                .with_min_inner_size([480.0, 360.0])
+                .with_title("Zaslop");
+            if let Some(icon) = gui::load_app_icon() {
+                viewport = viewport.with_icon(std::sync::Arc::new(icon));
+            }
+            let native_options = eframe::NativeOptions {
+                viewport,
+                ..Default::default()
+            };
+            let show_target = instance_guard.as_mut();
+            eframe::run_native(
+                "Zaslop",
+                native_options,
+                Box::new(move |cc| {
+                    if let Some(guard) = show_target {
+                        let ctx = cc.egui_ctx.clone();
+                        guard.spawn_show_listener(move || single_instance::show_window(&ctx));
+                    }
+                    Ok(Box::new(gui::ZaloGuiApp::new(cc, s, dev_mode, Vec::new())))
+                }),
+            )
+            .map_err(|err| err.to_string())
+        };
+        let res = gui_result.map_err(|raw| {
+            #[cfg(target_os = "windows")]
+            let formatted = format!("{raw}\n\nHãy kiểm tra Windows App Runtime hoặc chạy zaslop --tui.");
+            #[cfg(not(target_os = "windows"))]
             let formatted = zalo_rust::startup_diagnostics::format_gui_startup_error(&raw);
             {
                 use std::io::Write;
@@ -422,19 +431,15 @@ fn main() -> Result<()> {
                     .append(true)
                     .open(&crash_log_path)
                 {
-                    if zalo_rust::startup_diagnostics::is_opengl_startup_error(&raw) {
-                        let _ = writeln!(
-                            f,
-                            "[{ts}] EFRAME_EXIT_ERR: {raw} | HINT: OpenGL 2.0+ required; update GPU driver, place x64 Mesa3D opengl32.dll next to ctdozlite.exe, or run ctdozlite --tui"
-                        );
-                    } else {
-                        let _ = writeln!(f, "[{ts}] EFRAME_EXIT_ERR: {raw}");
-                    }
+                    #[cfg(target_os = "windows")]
+                    let _ = writeln!(f, "[{ts}] WINUI_EXIT_ERR: {raw}");
+                    #[cfg(not(target_os = "windows"))]
+                    let _ = writeln!(f, "[{ts}] EFRAME_EXIT_ERR: {raw}");
                 }
             }
             eprintln!("{formatted}");
             #[cfg(target_os = "windows")]
-            show_win32_error_box("ctdozlite — Lỗi khởi chạy GUI", &formatted);
+            show_win32_error_box("Zaslop — Lỗi khởi chạy GUI", &formatted);
             anyhow::anyhow!("{formatted}")
         });
         if res.is_ok() {

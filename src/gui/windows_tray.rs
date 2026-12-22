@@ -19,29 +19,30 @@ const TRAY_MESSAGE: u32 = WM_APP + 1;
 const KEY_SELECT: u32 = NIN_SELECT | 1;
 const OPEN_COMMAND: u32 = 1;
 const QUIT_COMMAND: u32 = 2;
-const CLASS: windows_sys::core::PCWSTR = w!("ctdozlite.NotificationArea");
+const CLASS: windows_sys::core::PCWSTR = w!("Zaslop.NotificationArea");
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 /// A user action or lifecycle event from the Windows shell.
-pub(super) enum Action {
+pub(crate) enum Action {
     Open,
     Quit,
     ExplorerRestarted,
 }
 
 struct Callbacks {
-    ctx: egui::Context,
+    ctx: Option<egui::Context>,
+    on_action: Option<Box<dyn Fn()>>,
     main_window: HWND,
     taskbar_created: u32,
     action: Cell<Option<Action>>,
 }
 
 /// Owns the icon and the hidden window that receives its callbacks.
-pub(super) struct Tray {
+pub(crate) struct Tray {
     hwnd: HWND,
     icon: HICON,
     callbacks: Rc<Callbacks>,
-    parked_window: ParkedWindow,
+    parked_window: Option<ParkedWindow>,
     parked_since_ms: i64,
     message_alerts: super::TrayMessageAlerts,
 }
@@ -137,7 +138,20 @@ impl Tray {
     /// # Errors
     /// Returns an error if the callback window or shell icon cannot be created.
     pub(super) fn new(ctx: &egui::Context, hwnd: usize) -> io::Result<Self> {
-        let parked_window = ParkedWindow::capture(hwnd as HWND)?;
+        let mut tray = Self::install(hwnd as HWND, Some(ctx.clone()), None)?;
+        tray.park_window()?;
+        Ok(tray)
+    }
+
+    pub(crate) fn for_winui(hwnd: HWND, on_action: Option<Box<dyn Fn()>>) -> io::Result<Self> {
+        Self::install(hwnd, None, on_action)
+    }
+
+    fn install(
+        main_window: HWND,
+        ctx: Option<egui::Context>,
+        on_action: Option<Box<dyn Fn()>>,
+    ) -> io::Result<Self> {
         // SAFETY: The GUI thread owns the class and keeps callbacks alive until DestroyWindow.
         unsafe {
             let instance = GetModuleHandleW(std::ptr::null());
@@ -161,15 +175,16 @@ impl Tray {
                 return Err(io::Error::last_os_error());
             }
             let callbacks = Rc::new(Callbacks {
-                ctx: ctx.clone(),
-                main_window: parked_window.hwnd,
+                ctx,
+                on_action,
+                main_window,
                 taskbar_created,
                 action: Cell::new(None),
             });
             let hwnd = CreateWindowExW(
                 WS_EX_TOOLWINDOW,
                 CLASS,
-                w!("ctdozlite"),
+                w!("Zaslop"),
                 WS_POPUP,
                 0,
                 0,
@@ -189,12 +204,11 @@ impl Tray {
                 hwnd,
                 icon,
                 callbacks,
-                parked_window,
+                parked_window: None,
                 parked_since_ms: crate::clock::normalize_ts_ms(crate::login::unix_now()),
                 message_alerts: Default::default(),
             };
             if tray.register() {
-                tray.parked_window.park()?;
                 Ok(tray)
             } else {
                 Err(io::Error::other(format!(
@@ -206,8 +220,23 @@ impl Tray {
     }
 
     /// Return the main window to its normal taskbar style and placement.
-    pub(super) fn restore_window(self) {
-        self.parked_window.restore();
+    pub(super) fn restore_window(mut self) {
+        self.unpark_window();
+    }
+
+    pub(crate) fn park_window(&mut self) -> io::Result<()> {
+        if self.parked_window.is_none() {
+            let window = ParkedWindow::capture(self.callbacks.main_window)?;
+            window.park()?;
+            self.parked_window = Some(window);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn unpark_window(&mut self) {
+        if let Some(window) = self.parked_window.take() {
+            window.restore();
+        }
     }
 
     /// Record eligible live delivery separately from the unread and message stores.
@@ -223,12 +252,12 @@ impl Tray {
     }
 
     /// Reinstall the icon after Explorer has discarded its notification area.
-    pub(super) fn register(&self) -> bool {
+    pub(crate) fn register(&self) -> bool {
         let mut add_data = icon_data(self.hwnd);
         add_data.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
         add_data.hIcon = self.icon;
         add_data.uCallbackMessage = TRAY_MESSAGE;
-        add_data.szTip = wide_text("ctdozlite");
+        add_data.szTip = wide_text("Zaslop");
         // SAFETY: The callback window is live, and structs are initialized for Shell_NotifyIconW.
         unsafe {
             if Shell_NotifyIconW(NIM_ADD, &add_data) == 0 {
@@ -241,23 +270,23 @@ impl Tray {
             }
             let mut tip_data = icon_data(self.hwnd);
             tip_data.uFlags = NIF_TIP | NIF_SHOWTIP;
-            tip_data.szTip = wide_text("ctdozlite");
+            tip_data.szTip = wide_text("Zaslop");
             let _ = Shell_NotifyIconW(NIM_MODIFY, &tip_data);
             true
         }
     }
 
     /// Take the action queued by the shell callback.
-    pub(super) fn take_action(&self) -> Option<Action> {
+    pub(crate) fn take_action(&self) -> Option<Action> {
         self.callbacks.action.take()
     }
 
     /// Ask Windows to show a message alert under the tray icon with explicit title and body.
-    pub(super) fn notify_with_title(&self, title: &str, body: &str) -> bool {
+    pub(crate) fn notify_with_title(&self, title: &str, body: &str) -> bool {
         let mut data = icon_data(self.hwnd);
         data.uFlags = NIF_INFO;
         let effective_title = if title.trim().is_empty() {
-            "ctdozlite"
+            "Zaslop"
         } else {
             title
         };
@@ -358,7 +387,12 @@ fn queue_action(callbacks: &Callbacks, action: Action) {
                 RDW_INTERNALPAINT,
             );
         }
-        callbacks.ctx.request_repaint();
+        if let Some(ctx) = &callbacks.ctx {
+            ctx.request_repaint();
+        }
+        if let Some(on_action) = &callbacks.on_action {
+            on_action();
+        }
     }
 }
 
@@ -371,7 +405,7 @@ fn tray_menu(hwnd: HWND, anchor: WPARAM) -> Option<Action> {
         if menu.is_null() {
             return None;
         }
-        let result = if AppendMenuW(menu, MF_STRING, OPEN_COMMAND as usize, w!("Mở ctdozlite")) != 0
+        let result = if AppendMenuW(menu, MF_STRING, OPEN_COMMAND as usize, w!("Mở Zaslop")) != 0
             && AppendMenuW(
                 menu,
                 MF_STRING,

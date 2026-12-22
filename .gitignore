@@ -18,6 +18,10 @@ app_lock.json
 theme.json
 custom_stickers.json
 autoreply_rules.json
+store_packs.json
+suggest_keywords_v2.json
+/bridge/
+/profiles/
 *.db
 *.db-shm
 *.db-wal
@@ -57,6 +61,7 @@ test_lab/*.html
 /cache/
 /media/
 /ctdozlite.lock
+/zaslop.lock
 stickers_cache/
 dump/
 qr.png
@@ -64,6 +69,10 @@ qr.png
 Zalo_app_icon_redesign_*.jpg
 call_relay.json
 call_trace.log
+
+# Extracted proprietary reference dumps (NEVER COMMIT)
+from original zalo desktop/
+web-bundle/
 
 # Generated graph/tooling output
 graphify-out/
@@ -86,6 +95,8 @@ skills-lock.json
 *.bak
 *.log
 *.log.*
+*.dmp
+*.pdb
 src.bak*
 *.zip
 .env
@@ -94,11 +105,13 @@ src.bak*
 __pycache__/
 *.py[cod]
 
-# OS files
+# Local IDE & OS files
+.vscode/
+.idea/
 .DS_Store
 Thumbs.db
+desktop.ini
 
 # Sync v2 private keys (NEVER COMMIT)
 sync_v2_keys.json
 sync_rsa_identity.json
-sync_identity.json

@@ -60,7 +60,9 @@ pub(super) fn release_compiled_cache() {
 /// Returns `None` when not found (callers turn this into a clear error
 /// telling the user to install Zalo PC or set the env var).
 pub fn find_wasm_path() -> Option<PathBuf> {
-    if let Ok(p) = std::env::var("CTDOZLITE_ZPROTO_WASM") {
+    if let Ok(p) = std::env::var("ZASLOP_ZPROTO_WASM")
+        .or_else(|_| std::env::var("CTDOZLITE_ZPROTO_WASM"))
+    {
         let p = PathBuf::from(p);
         if p.is_file() {
             return Some(p);
@@ -99,6 +101,8 @@ pub fn find_wasm_path() -> Option<PathBuf> {
     // no Zalo PC to borrow the module from, and the data folder is no longer the repo
     // checkout, so the relative `scripts/assets` below no longer finds the dev copy.
     roots.push(PathBuf::from(WASM_DATA_SUBDIR));
+    #[cfg(target_os = "linux")]
+    roots.push(PathBuf::from("/usr/share/zaslop"));
     #[cfg(target_os = "linux")]
     roots.push(PathBuf::from("/usr/share/ctdozlite"));
     roots.push(PathBuf::from("scripts/assets"));
@@ -828,7 +832,7 @@ impl ZprotoHost {
             .unwrap_or_else(|_| WASM_DATA_SUBDIR.to_string());
         Err(anyhow!(
             "Không tìm thấy Zalo PC trên máy này (cần file libzproto_wasm_bg.*.wasm của Zalo PC). \
-             Cài Zalo PC, chép file WASM vào {data_hint}, hoặc đặt CTDOZLITE_ZPROTO_WASM trỏ tới file WASM."
+             Cài Zalo PC, chép file WASM vào {data_hint}, hoặc đặt ZASLOP_ZPROTO_WASM trỏ tới file WASM."
         ))
     }
 
@@ -1262,7 +1266,9 @@ impl SyncV2Crypto {
     #[must_use]
     pub fn from_env_or_pure_rust() -> Self {
         #[cfg(feature = "wasm-zproto")]
-        if let Ok(path) = std::env::var("CTDOZLITE_ZPROTO_WASM") {
+        if let Ok(path) = std::env::var("ZASLOP_ZPROTO_WASM")
+            .or_else(|_| std::env::var("CTDOZLITE_ZPROTO_WASM"))
+        {
             let p = std::path::PathBuf::from(path);
             if p.is_file() {
                 if let Ok(host) = ZprotoHost::load_from(&p) {

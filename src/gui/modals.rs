@@ -1732,7 +1732,7 @@ impl ZaloGuiApp {
             {
                 close_popup = true;
             } else if bubble_mode == super::TrayBubbleMode::Simple {
-                const POPUP_TITLE: &str = "ctdozlite — Tin nhắn mới";
+                const POPUP_TITLE: &str = "Zaslop — Tin nhắn mới";
                 ctx.request_repaint_after(Duration::from_millis(40));
                 let popup_w = 244.0_f32;
                 let popup_h = 44.0_f32;
@@ -1842,7 +1842,7 @@ impl ZaloGuiApp {
                 }
             } else {
                 const POPUP_DURATION_MS: u64 = 6500;
-                const POPUP_TITLE: &str = "ctdozlite — Tin nhắn mới";
+                const POPUP_TITLE: &str = "Zaslop — Tin nhắn mới";
                 ctx.request_repaint_after(Duration::from_millis(40));
                 let popup_w = 376.0_f32;
                 // Fits header + one-line name + two-line preview + quick reply; the preview is
@@ -1930,7 +1930,7 @@ impl ZaloGuiApp {
                                     ui.painter().circle_filled(dr.center(), 4.0, pal.primary);
                                 }
                                 ui.label(
-                                    RichText::new("ctdozlite · Tin nhắn mới")
+                                    RichText::new("Zaslop · Tin nhắn mới")
                                         .size(11.5)
                                         .color(pal.text_secondary)
                                         .strong(),
@@ -6472,7 +6472,7 @@ impl ZaloGuiApp {
                                                     [card_w, 30.0],
                                                     egui::TextEdit::singleline(&mut self.settings.llm_api_key)
                                                         .vertical_align(Align::Center)
-                                                        .hint_text("sk-... (biến CTDOZ_API_KEY ưu tiên hơn)")
+                                                        .hint_text("sk-... (biến ZASLOP_API_KEY ưu tiên hơn)")
                                                         .password(true),
                                                 );
                                                 ui.add_space(8.0);
@@ -6506,7 +6506,7 @@ impl ZaloGuiApp {
                                                 });
                                                 ui.add_space(4.0);
                                                 ui.label(
-                                                    RichText::new("Biến môi trường CTDOZ_BASE_URL / CTDOZ_API_KEY / CTDOZ_MODEL luôn được ưu tiên.")
+                                                    RichText::new("Biến môi trường ZASLOP_API_KEY / CTDOZ_BASE_URL / CTDOZ_API_KEY / CTDOZ_MODEL luôn được ưu tiên.")
                                                         .color(pal.text_muted)
                                                         .size(11.0),
                                                 );
@@ -6576,7 +6576,7 @@ impl ZaloGuiApp {
                                                         ui.vertical(|ui| {
                                                             ui.horizontal(|ui| {
                                                                 ui.label(
-                                                                    RichText::new("ctdozlite")
+                                                                    RichText::new("Zaslop")
                                                                         .size(15.0)
                                                                         .color(pal.text_primary)
                                                                         .strong(),
@@ -7978,7 +7978,7 @@ impl ZaloGuiApp {
                                 ui.add(
                                     egui::Label::new(
                                         RichText::new(
-                                            "⚠ Lưu ý: Hiện tại ứng dụng không sử dụng máy chủ trung gian, nên chức năng hẹn giờ gửi tin nhắn chỉ khả dụng khi đang chạy ctdozlite.",
+                                            "⚠ Lưu ý: Hiện tại ứng dụng không sử dụng máy chủ trung gian, nên chức năng hẹn giờ gửi tin nhắn chỉ khả dụng khi đang chạy Zaslop.",
                                         )
                                         .size(12.5)
                                         .color(warn_fg)
@@ -13322,7 +13322,7 @@ impl ZaloGuiApp {
             !modal.loading && !modal.printing && !modal.exporting && modal.image_bytes.is_some();
 
         let viewport_id = egui::ViewportId::from_hash_of("zalo_dedicated_image_print_window");
-        let win_title = format!("In ảnh · {} — ctdozlite", modal.title);
+        let win_title = format!("In ảnh · {} — Zaslop", modal.title);
         let mut builder = egui::ViewportBuilder::default()
             .with_title(win_title)
             .with_inner_size([960.0, 640.0])
@@ -16606,7 +16606,7 @@ fn resolve_shared_media_date_str(
 }
 
 /// Collect incoming 1-1 friend photos for feed preview without attributing outgoing user photos to friends.
-fn collect_friend_shared_media_from_threads(
+pub(super) fn collect_friend_shared_media_from_threads(
     threads: &[Thread],
     my_uin: &str,
 ) -> (Vec<String>, HashMap<String, Vec<crate::feed::FeedMedia>>) {

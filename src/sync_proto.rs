@@ -44,6 +44,9 @@ pub const MAX_MENTIONS_PER_CHUNK: usize = 500_000;
 /// Version constant for friend-accept ECard messages (`VERSION_ECARD_NEW_FR`).
 pub const VERSION_ECARD_NEW_FR: i32 = 1;
 
+/// Local storage label for unmapped Sync V2 types, not a Zalo wire name.
+pub(crate) const SYNC2_UNKNOWN_TYPE: &str = "sync2.unknown";
+
 /// ECard type values that qualify for `versionEcardNewFr`.
 const ECARD_TYPE_FRIEND_ACCEPT: &str = "1";
 const ECARD_TYPE_FRIEND_ACCEPT_PASSIVE: &str = "2";
@@ -1615,10 +1618,13 @@ pub struct NormalizedSync2Message {
     pub is_group: bool,
     /// Normalized sender UID (`"0"` when sent by the active user).
     pub uid_from: String,
-    /// Canonical `ji` wire message type (or `"chat.delete.everyone"` / `"chat.ecall"`).
+    /// Canonical `ji` wire message type or a local label for an unmapped type.
     pub msg_type: String,
     /// Original protobuf `xi` `msgType` discriminant.
     pub raw_msg_type: i32,
+    /// Raw protobuf message status; not a live delivery state.
+    #[serde(default)]
+    pub msg_status: u32,
     /// Message timestamp in milliseconds.
     pub ts: i64,
     /// Normalized message content JSON (`s16` + `s17`).
@@ -1764,9 +1770,7 @@ pub fn normalize_sync2_message(
     noise_map: &ZNoiseIdMap,
 ) -> Option<NormalizedSync2Message> {
     let (thread_id, is_group) = parse_partition_conv_id(raw_partition_id, noise_map)?;
-    let msg_kind = Sync2MsgType::from_i32(rec.msg_type)?;
-    let mut wire_type = msg_kind.to_wire_type().to_owned();
-
+    let msg_kind = Sync2MsgType::from_i32(rec.msg_type);
     let valid_global =
         !rec.global_id.is_empty() && rec.global_id != "0" && !rec.global_id.starts_with('-');
     let msg_id = if valid_global {
@@ -1779,8 +1783,6 @@ pub fn normalize_sync2_message(
 
     let uid_from = normalize_sender_uid(&rec.sender_id, self_uid, noise_map);
     let meta = rec.meta.as_ref();
-    let first_attach = meta.and_then(|m| m.attachs.first());
-
     let mentions: Vec<Sync2Mention> = meta
         .map(|m| {
             m.mentions
@@ -1805,8 +1807,46 @@ pub fn normalize_sync2_message(
         })
     });
 
-    let mut uid_sender_del: Option<String> = None;
+    let (content, uid_sender_del) = if let Some(msg_kind) = msg_kind {
+        normalize_sync2_content(rec, msg_kind, self_uid, noise_map)?
+    } else {
+        (Value::String(rec.content.clone()), None)
+    };
+    let wire_type = if uid_sender_del.is_some() {
+        "chat.delete.everyone"
+    } else {
+        msg_kind.map_or(SYNC2_UNKNOWN_TYPE, Sync2MsgType::to_wire_type)
+    };
 
+    Some(NormalizedSync2Message {
+        msg_id,
+        cli_msg_id: rec.client_id.to_string(),
+        thread_id,
+        is_group,
+        uid_from,
+        msg_type: wire_type.to_owned(),
+        raw_msg_type: rec.msg_type,
+        msg_status: rec.msg_status,
+        ts: i64::try_from(rec.timestamp).unwrap_or(0),
+        content,
+        mentions,
+        quote,
+        reference: meta.and_then(|m| m.reference.clone()),
+        property: meta.and_then(|m| m.property.clone()),
+        ttl: meta.and_then(|m| m.ttl),
+        uid_sender_del,
+    })
+}
+
+fn normalize_sync2_content(
+    rec: &Sync2MessageRecord,
+    msg_kind: Sync2MsgType,
+    self_uid: &str,
+    noise_map: &ZNoiseIdMap,
+) -> Option<(Value, Option<String>)> {
+    let meta = rec.meta.as_ref();
+    let first_attach = meta.and_then(|m| m.attachs.first());
+    let mut uid_sender_del = None;
     let content = match msg_kind {
         Sync2MsgType::Text => {
             if let Some(a) = first_attach.filter(|a| a.action.as_deref() == Some("rtf")) {
@@ -1993,12 +2033,8 @@ pub fn normalize_sync2_message(
             .map(sync2_attach_to_json)
             .unwrap_or_else(|| json!({})),
         Sync2MsgType::Undo => {
-            if let Some(a) = first_attach {
-                if let Some(del_uid) = extract_undo_sender_del(a, self_uid, noise_map) {
-                    uid_sender_del = Some(del_uid);
-                    wire_type = "chat.delete.everyone".to_owned();
-                }
-            }
+            uid_sender_del =
+                first_attach.and_then(|att| extract_undo_sender_del(att, self_uid, noise_map));
             Value::String(String::new())
         }
         Sync2MsgType::WebcontentV2 => {
@@ -2010,24 +2046,7 @@ pub fn normalize_sync2_message(
             })
         }
     };
-
-    Some(NormalizedSync2Message {
-        msg_id,
-        cli_msg_id: rec.client_id.to_string(),
-        thread_id,
-        is_group,
-        uid_from,
-        msg_type: wire_type,
-        raw_msg_type: rec.msg_type,
-        ts: i64::try_from(rec.timestamp).unwrap_or(0),
-        content,
-        mentions,
-        quote,
-        reference: meta.and_then(|m| m.reference.clone()),
-        property: meta.and_then(|m| m.property.clone()),
-        ttl: meta.and_then(|m| m.ttl),
-        uid_sender_del,
-    })
+    Some((content, uid_sender_del))
 }
 
 fn extract_sync_v2_oa_card(
@@ -2139,11 +2158,11 @@ pub fn sync2_message_to_stored_message_with_names(
     let mut msg_type_str = normalized.msg_type.clone();
     let mut text = rec.content.clone();
     let attaches: &[Sync2Attach] = rec.meta.as_ref().map_or(&[], |m| m.attachs.as_slice());
-    let first_att = attaches.first();
+    let unmapped = msg_type_str == SYNC2_UNKNOWN_TYPE;
     let mut raw_meta = Map::new();
     let mut is_call_bubble = false;
 
-    if let Some(att) = first_att {
+    if let Some(att) = attaches.first().filter(|_| !unmapped) {
         if is_sync_v2_call_attach(att, &text) {
             is_call_bubble = true;
             let (call_txt, is_video, dur_opt) = format_sync_v2_call_text(
@@ -2279,6 +2298,8 @@ pub fn sync2_message_to_stored_message_with_names(
                             | "recommened.vip"
                             | "recommended.user"
                             | "recommended.vip"
+                            | "recommened.oa"
+                            | "recommended.oa"
                     ) {
                         msg_type_str = "chat.contact".to_owned();
                         if let Some(remapped) = normalized
@@ -2288,6 +2309,14 @@ pub fn sync2_message_to_stored_message_with_names(
                             .filter(|s| !s.is_empty())
                         {
                             raw_meta.insert("contact_uid".into(), json!(remapped));
+                        }
+                        if let Some(card) = crate::chat::extract_contact_card(
+                            "chat.contact",
+                            Some(&normalized.content),
+                        ) {
+                            if let Ok(card_val) = serde_json::to_value(&card) {
+                                raw_meta.insert("contact_card".into(), card_val);
+                            }
                         }
                         let name = att
                             .title
@@ -2472,7 +2501,7 @@ pub fn sync2_message_to_stored_message_with_names(
         text = "[Video]".to_owned();
     }
 
-    if !is_call_bubble && msg_type_str != "chat.ecall" {
+    if !unmapped && !is_call_bubble && msg_type_str != "chat.ecall" {
         if let Some(card) =
             extract_sync_v2_oa_card(rec.msg_type, &msg_type_str, &rec.content, attaches)
         {
@@ -2533,12 +2562,14 @@ pub fn sync2_message_to_stored_message_with_names(
         if let Some(from_name) = resolved_q_sender {
             raw_meta.insert("reply_to_sender".into(), json!(from_name));
         }
-        let raw_q_msg = if !q.msg.is_empty() {
-            q.msg.as_str()
-        } else {
-            q.partial_quote.as_deref().unwrap_or("")
-        };
-        if let Some(clean_q) = normalize_quote_raw_msg(raw_q_msg) {
+        let partial_quote = q.partial_quote.as_deref().filter(|s| !s.trim().is_empty());
+        if let Some(partial) = partial_quote {
+            raw_meta.insert("reply_to_partial_text".into(), json!(partial));
+        }
+        if let Some(clean_q) = partial_quote
+            .map(|s| s.trim().to_owned())
+            .or_else(|| normalize_quote_raw_msg(&q.msg))
+        {
             raw_meta.insert("reply_to_text".into(), json!(clean_q));
         }
     }
@@ -2549,12 +2580,47 @@ pub fn sync2_message_to_stored_message_with_names(
             Value::String(normalized.cli_msg_id.clone()),
         );
     }
-    let raw_json = if raw_meta.is_empty() {
+    let mut archive_meta = Map::new();
+    archive_meta.insert("msg_type".into(), json!(normalized.raw_msg_type));
+    archive_meta.insert("msg_status".into(), json!(normalized.msg_status));
+    if unmapped {
+        archive_meta.insert("content".into(), normalized.content);
+    }
+    if !attaches.is_empty()
+        && !matches!(
+            Sync2MsgType::from_i32(rec.msg_type),
+            Some(Sync2MsgType::ChatDelete | Sync2MsgType::Undo)
+        )
+    {
+        archive_meta.insert("attachments".into(), json!(attaches));
+    }
+    if let Some(quote) = &normalized.quote {
+        if raw_meta.contains_key("reply_to_partial_text") && !quote.msg.is_empty() {
+            archive_meta.insert("quoted_message".into(), json!(quote.msg));
+        }
+    }
+    if let Some(property) = normalized.property {
+        archive_meta.insert("property".into(), json!(property));
+    }
+    if let Some(reference) = normalized.reference {
+        archive_meta.insert("reference".into(), json!(reference));
+    }
+    if let Some(ttl) = normalized.ttl {
+        archive_meta.insert("ttl".into(), json!(ttl));
+    }
+    raw_meta.insert("sync2".into(), Value::Object(archive_meta));
+    if unmapped
+        && (text.trim().is_empty()
+            || crate::chat::is_location_tombstone_text(&text)
+            || text.trim_start().starts_with("[Đã thu hồi]"))
+    {
+        text = "[Loại tin nhắn chưa được hỗ trợ]".to_owned();
+    }
+    let raw_json = if text.trim() == crate::chat::VANISH_EXPIRED_TEXT {
         String::new()
     } else {
         Value::Object(raw_meta).to_string()
     };
-
     Some(StoredMessage {
         msg_id: normalized.msg_id,
         thread_id: normalized.thread_id,
@@ -2611,7 +2677,9 @@ pub fn backfill_sync2_partition_quotes(
             continue;
         };
         let existing_rtext = obj.get("reply_to_text").and_then(Value::as_str);
-        if !is_missing_or_raw_quote_text(existing_rtext) {
+        if obj.get("reply_to_partial_text").and_then(Value::as_str).is_some_and(|s| !s.trim().is_empty())
+            || !is_missing_or_raw_quote_text(existing_rtext)
+        {
             continue;
         }
         let Some(rid) = obj

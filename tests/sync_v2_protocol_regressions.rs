@@ -19,7 +19,10 @@ use zalo_rust::chat::{
 use zalo_rust::endpoints::{
     is_trusted_zalo_cookie_host, is_trusted_zalo_download_url, service, AUTH, SYNC_ACTION,
 };
-use zalo_rust::history_sync::{dispatch_sync_v2_cmd_590_with, Cmd590DispatchResult};
+use zalo_rust::history_sync::{
+    dispatch_sync_v2_cmd_590_with, plan_phone_history_queries, Cmd590DispatchResult,
+};
+use zalo_rust::message_model::MessageKind;
 use zalo_rust::session::Session;
 use zalo_rust::socket::{
     build_mobile_wakeup_body, build_sync_ack_delete_body, build_sync_request_body,
@@ -31,6 +34,7 @@ use zalo_rust::socket::{
     SYNC_DISPOSE_SUCCESS,
 };
 
+use zalo_rust::store::MessageStore;
 use zalo_rust::sync_proto::{
     backfill_sync2_partition_quotes, decode_sync2_conversation_chunk, decode_sync2_message_chunk,
     map_sync2_msg_type, normalize_mention_uid, normalize_sync2_conv_id,
@@ -47,9 +51,7 @@ use zalo_rust::sync_state::{
     BATCH_TYPE_MESSAGE, BATCH_TYPE_METADATA_EMBEDDED, SYNC_BATCH_TIMEOUT_MS,
     SYNC_IDLE_RESUME_FLOOR_MS, SYNC_V2_FALLBACK_ERR_1034, SYNC_V2_FALLBACK_ERR_211,
 };
-use zalo_rust::sync_v2_crypto::{
-    split_sync_v2_frames, Sync2SessionRecord, SyncCurveKeyPair,
-};
+use zalo_rust::sync_v2_crypto::{split_sync_v2_frames, Sync2SessionRecord, SyncCurveKeyPair};
 
 static SOCKET_STATE_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
@@ -475,6 +477,288 @@ fn quote_backfill_resolves_empty_reply_text_within_partition() {
 }
 
 #[test]
+fn unknown_sync2_message_is_imported_without_guessing_its_type() {
+    let noise = ZNoiseIdMap::default();
+    let wire_type = 2506;
+    let blob = encode_test_message_chunk("oneone_200002", wire_type, "550001", "");
+    let chunk = decode_sync2_message_chunk(&blob).expect("decode synthetic archive");
+    let mut rec = chunk.partitions[0].messages[0].clone();
+    rec.meta = Some(Sync2MetaData {
+        attachs: vec![Sync2Attach {
+            href: Some("https://example.invalid/file.mp4".into()),
+            id: Some(123),
+            ..Default::default()
+        }],
+        ..Default::default()
+    });
+    assert_eq!(map_sync2_msg_type(wire_type), None);
+    let sm = sync2_message_to_stored_message(&rec, "oneone_200002", "100001", "Me", "Bob", &noise)
+        .expect("retain unknown archive record");
+    assert_eq!(sm.msg_type, "sync2.unknown");
+    assert_eq!(sm.text, "[Loại tin nhắn chưa được hỗ trợ]");
+    let raw: Value = serde_json::from_str(&sm.raw_json).expect("archive metadata");
+    assert_eq!(raw["sync2"]["msg_type"], json!(wire_type));
+    assert_eq!(raw["sync2"]["msg_status"], json!(1));
+    assert_eq!(raw["sync2"]["attachments"][0]["id"], json!(123));
+    assert!(raw.get("link_url").is_none());
+    assert!(raw.get("stickerId").is_none());
+
+    let mut store = MessageStore::open(":memory:").expect("open test DB");
+    assert_eq!(store.upsert_sync_batch(&[], &[sm.clone()]).unwrap(), 1);
+    assert_eq!(store.upsert_sync_batch(&[], &[sm.clone()]).unwrap(), 0);
+    let mut thread = zalo_rust::chat::Thread {
+        id: sm.thread_id.clone(),
+        ..Default::default()
+    };
+    store.hydrate_thread_page(&mut thread, 10).unwrap();
+    assert_eq!(thread.messages[0].kind, MessageKind::Unknown);
+    let stored_again = zalo_rust::store::StoredMessage::from(&thread.messages[0]);
+    assert_eq!(stored_again.msg_type, sm.msg_type);
+
+    let live = zalo_rust::store::StoredMessage {
+        msg_type: "chat.photo".into(),
+        text: "Photo from live sync".into(),
+        raw_json: json!({"link_url": "https://example.invalid/photo.jpg"}).to_string(),
+        ..sm.clone()
+    };
+    assert!(!store.upsert_message(&live).unwrap());
+    assert!(!store.upsert_message(&sm).unwrap());
+    let rows = store.messages_for(&sm.thread_id, 10).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].msg_type, live.msg_type);
+    assert_eq!(rows[0].text, live.text);
+    let merged: Value = serde_json::from_str(&rows[0].raw_json).unwrap();
+    assert_eq!(merged["sync2"], raw["sync2"]);
+    assert_eq!(
+        merged["link_url"],
+        json!("https://example.invalid/photo.jpg")
+    );
+    store.hydrate_thread_page(&mut thread, 10).unwrap();
+    assert_eq!(thread.messages[0].kind, MessageKind::Photo);
+
+    let tombstone = zalo_rust::store::StoredMessage {
+        text: zalo_rust::chat::VANISH_EXPIRED_TEXT.into(),
+        msg_type: "chat.text".into(),
+        raw_json: String::new(),
+        ..sm.clone()
+    };
+    store.upsert_message(&tombstone).unwrap();
+    assert_eq!(store.upsert_sync_batch(&[], &[sm.clone()]).unwrap(), 0);
+    let rows = store.messages_for(&sm.thread_id, 10).unwrap();
+    assert_eq!(rows[0].text, tombstone.text);
+    assert_eq!(rows[0].raw_json, zalo_rust::store::VANISH_TOMBSTONE_JSON);
+    thread.messages[0].reply_to_partial_text = Some("Expired excerpt".into());
+    store.hydrate_thread_page(&mut thread, 10).unwrap();
+    assert_eq!(thread.messages[0].text, tombstone.text);
+    assert!(thread.messages[0].link_url.is_none());
+    assert!(thread.messages[0].reply_to_partial_text.is_none());
+}
+
+#[test]
+fn sync2_reimport_respects_outgoing_recall_and_synced_deletion() {
+    let noise = ZNoiseIdMap::default();
+    let mut rec = sample_msg(0, "Original text", None);
+    rec.sender_id = "100001".into();
+    let convert = |rec: &Sync2MessageRecord| {
+        sync2_message_to_stored_message(rec, "oneone_200002", "100001", "Me", "Bob", &noise)
+            .unwrap()
+    };
+    let known = convert(&rec);
+    assert!(known.is_outgoing);
+    rec.msg_type = 2506;
+    let unknown = convert(&rec);
+    let mut store = MessageStore::open(":memory:").unwrap();
+    assert!(store.upsert_message(&known).unwrap());
+    let mut thread = zalo_rust::chat::Thread {
+        id: known.thread_id.clone(),
+        ..Default::default()
+    };
+    store.hydrate_thread_page(&mut thread, 10).unwrap();
+    thread.messages[0].reply_to_partial_text = Some("Old excerpt".into());
+    store
+        .mark_outgoing_recalled(&known.thread_id, &known.msg_id, known.ts)
+        .unwrap();
+    let batch = [known.clone(), unknown];
+    assert_eq!(store.upsert_sync_batch(&[], &batch).unwrap(), 0);
+    let rows = store.messages_for(&known.thread_id, 10).unwrap();
+    assert_eq!(rows[0].msg_type, "chat.undo");
+    assert_eq!(rows[0].text, "[Tin nhắn đã thu hồi]");
+    assert_eq!(rows[0].raw_json, "{}");
+    store.hydrate_thread_page(&mut thread, 10).unwrap();
+    assert_eq!(thread.messages[0].text, rows[0].text);
+    assert!(thread.messages[0].reply_to_partial_text.is_none());
+
+    store
+        .record_synced_message_deletions(&[zalo_rust::chat::MessageDeletion {
+            thread_id: known.thread_id.clone(),
+            server_id: known.msg_id.clone(),
+            client_id: rec.client_id.to_string(),
+        }])
+        .unwrap();
+    assert_eq!(store.upsert_sync_batch(&[], &batch).unwrap(), 0);
+    assert!(store.messages_for(&known.thread_id, 10).unwrap().is_empty());
+}
+
+#[test]
+fn sync2_sparse_duplicate_does_not_replace_richer_display() {
+    let noise = ZNoiseIdMap::default();
+    let mut rec = sample_msg(
+        3,
+        "",
+        Some(Sync2MetaData {
+            property: Some(zalo_rust::sync_proto::Sync2Properties {
+                size: Some(18),
+                ..Default::default()
+            }),
+            ..Default::default()
+        }),
+    );
+    let sparse =
+        sync2_message_to_stored_message(&rec, "oneone_200002", "100001", "Me", "Bob", &noise)
+            .unwrap();
+    let live = zalo_rust::store::StoredMessage {
+        text: "Photo caption".into(),
+        raw_json: json!({"link_url": "https://example.invalid/photo.jpg"}).to_string(),
+        ..sparse.clone()
+    };
+    let mut store = MessageStore::open(":memory:").unwrap();
+    store.upsert_message(&live).unwrap();
+    assert_eq!(store.upsert_sync_batch(&[], &[sparse.clone()]).unwrap(), 0);
+    rec.meta = None;
+    let metadata_only =
+        sync2_message_to_stored_message(&rec, "oneone_200002", "100001", "Me", "Bob", &noise)
+            .unwrap();
+    assert_eq!(store.upsert_sync_batch(&[], &[metadata_only]).unwrap(), 0);
+    let rows = store.messages_for(&live.thread_id, 10).unwrap();
+    assert_eq!(rows[0].text, live.text);
+    assert_eq!(rows[0].msg_type, live.msg_type);
+    let merged: Value = serde_json::from_str(&rows[0].raw_json).unwrap();
+    assert_eq!(
+        merged["link_url"],
+        json!("https://example.invalid/photo.jpg")
+    );
+    assert_eq!(merged["sync2"]["property"]["size"], json!(18));
+}
+
+#[test]
+fn sync2_archive_metadata_and_selected_quote_survive_storage_and_refresh() {
+    let noise = ZNoiseIdMap::default();
+    let mut reply = sample_msg(
+        0,
+        "Reply",
+        Some(Sync2MetaData {
+            attachs: vec![
+                Sync2Attach {
+                    title: Some("First".into()),
+                    ..Default::default()
+                },
+                Sync2Attach {
+                    ext_info: Some("raw non-JSON metadata".into()),
+                    ..Default::default()
+                },
+            ],
+            quote: Some(Sync2Quote {
+                global_msg_id: "550002".into(),
+                msg: "Full original message".into(),
+                partial_quote: Some(" {\"example\":true} ".into()),
+                ..Default::default()
+            }),
+            property: Some(zalo_rust::sync_proto::Sync2Properties {
+                size: Some(18),
+                ..Default::default()
+            }),
+            reference: Some(zalo_rust::sync_proto::Sync2Reference {
+                ref_type: 2,
+                data: "reference payload".into(),
+            }),
+            ttl: Some(60_000),
+            ..Default::default()
+        }),
+    );
+    reply.msg_status = 7;
+    let convert = |rec| {
+        sync2_message_to_stored_message(rec, "oneone_200002", "100001", "Me", "Bob", &noise)
+            .unwrap()
+    };
+    let stored_reply = convert(&reply);
+    let mut target = sample_msg(0, "Full original message", None);
+    target.global_id = "550002".into();
+    target.client_id += 1;
+    target.timestamp -= 1;
+    let stored_target = convert(&target);
+    let mut batch = [
+        (stored_reply, reply.client_id),
+        (stored_target, target.client_id),
+    ];
+    backfill_sync2_partition_quotes(&mut batch, None);
+    let mut store = MessageStore::open(":memory:").unwrap();
+    let sm = &batch[0].0;
+    assert_eq!(
+        store
+            .upsert_sync_batch(&[], &[sm.clone(), batch[1].0.clone()])
+            .unwrap(),
+        2
+    );
+    let live_update = zalo_rust::store::StoredMessage {
+        raw_json: json!({"reply_to_id": "550002", "reply_to_text": "Full original message"})
+            .to_string(),
+        ..sm.clone()
+    };
+    store.upsert_message(&live_update).unwrap();
+    let rows = store.messages_for(&sm.thread_id, 10).unwrap();
+    let row = rows.iter().find(|row| row.msg_id == sm.msg_id).unwrap();
+    let raw: Value = serde_json::from_str(&row.raw_json).unwrap();
+    assert_eq!(raw["reply_to_text"], json!("{\"example\":true}"));
+    assert_eq!(raw["reply_to_partial_text"], json!(" {\"example\":true} "));
+    assert_eq!(
+        raw["sync2"]["quoted_message"],
+        json!("Full original message")
+    );
+    assert_eq!(raw["sync2"]["msg_status"], json!(7));
+    assert_eq!(raw["sync2"]["property"]["size"], json!(18));
+    assert_eq!(
+        raw["sync2"]["reference"],
+        json!({"ref_type": 2, "data": "reference payload"})
+    );
+    assert_eq!(raw["sync2"]["ttl"], json!(60_000));
+    let attachments = raw["sync2"]["attachments"].as_array().unwrap();
+    assert_eq!(attachments.len(), 2);
+    assert_eq!(attachments[0]["title"], json!("First"));
+    assert_eq!(attachments[1]["ext_info"], json!("raw non-JSON metadata"));
+    let mut thread = zalo_rust::chat::Thread {
+        id: sm.thread_id.clone(),
+        ..Default::default()
+    };
+    store.hydrate_thread_page(&mut thread, 10).unwrap();
+    let reply_index = thread
+        .messages
+        .iter()
+        .position(|msg| msg.id == sm.msg_id)
+        .unwrap();
+    let reply = &thread.messages[reply_index];
+    assert_eq!(reply.reply_to_text.as_deref(), Some("{\"example\":true}"));
+    let roundtrip = zalo_rust::store::StoredMessage::from(reply);
+    let roundtrip_raw: Value = serde_json::from_str(&roundtrip.raw_json).unwrap();
+    assert_eq!(
+        roundtrip_raw["reply_to_partial_text"],
+        raw["reply_to_partial_text"]
+    );
+    thread.messages[reply_index].reply_to_text = Some("Full original message".into());
+    thread.messages[reply_index].reply_to_partial_text = None;
+    store.hydrate_thread_page(&mut thread, 10).unwrap();
+    assert_eq!(
+        thread
+            .messages
+            .iter()
+            .find(|msg| msg.id == sm.msg_id)
+            .unwrap()
+            .reply_to_text
+            .as_deref(),
+        Some("{\"example\":true}")
+    );
+}
+
+#[test]
 fn gv065_drops_unresolved_base32_global_noised_ids_and_resolves_mapped_ones() {
     let empty_map = ZNoiseIdMap::default();
     let unresolved_1_to_1 = "SI3CK9AF63A7AJAI2BO5GLABA8IAQQ80";
@@ -873,6 +1157,66 @@ fn url_allowlist_enforces_trusted_https_zalo_domains() {
 }
 
 #[test]
+fn phone_sync_only_requests_previews_for_conversations_without_local_history() {
+    let partition = "oneone/101";
+    let (preview, full) = plan_phone_history_queries(partition, 0, 1_500).expect("cold chat");
+    let preview = preview.expect("cold preview");
+    assert_eq!(preview.from, 0);
+    assert_eq!(preview.to, full.to);
+    assert_eq!(preview.partition, full.partition);
+    assert!(preview.limit < full.limit);
+
+    let (preview, incremental) =
+        plan_phone_history_queries(partition, 1_000, 1_001).expect("one new message");
+    assert!(preview.is_none());
+    assert_eq!(incremental.from, 1_001);
+    assert_eq!(incremental.limit, full.limit);
+    assert!(plan_phone_history_queries(partition, 1_000, 1_000).is_none());
+    assert!(plan_phone_history_queries(partition, 1_000, 999).is_none());
+
+    let (preview, incremental) =
+        plan_phone_history_queries(partition, 1_000, 0).expect("unknown remote cursor");
+    assert!(preview.is_none());
+    assert_eq!(incremental.from, 1_001);
+}
+
+#[test]
+fn duplicate_phone_idle_keeps_the_first_wakeup_deadline() {
+    let sync_id = "idle-session".to_string();
+    let mut state = SyncV2SessionState::new(
+        sync_id.clone(),
+        SyncCurveKeyPair::from_private_bytes([0x12; 32]),
+        SyncSessionOptions::default(),
+    );
+    let idle = SyncControlEventV2::SyncV2MobileIdle {
+        sync_id: sync_id.clone(),
+    };
+    let active = SyncControlEventV2::SyncV2MobileActive { sync_id };
+    let first = Instant::now();
+    let duplicate = first + Duration::from_secs(1);
+    assert!(!state.try_start_mobile_wakeup_at(first));
+    assert!(state.apply_control_event_at(&idle, first));
+    assert!(state.try_start_mobile_wakeup_at(first));
+    let deadline = state.batch_timer().deadline().expect("wakeup timer armed");
+    assert!(state.apply_control_event_at(&idle, duplicate));
+    assert!(!state.try_start_mobile_wakeup_at(duplicate));
+    assert_eq!(state.batch_timer().deadline(), Some(deadline));
+
+    assert!(state.apply_control_event_at(&active, duplicate));
+    assert_eq!(
+        state.batch_timer().active_kind(),
+        Some(BatchWaitKind::Batch)
+    );
+    assert!(!state.try_start_mobile_wakeup_at(duplicate));
+    assert!(state.apply_control_event_at(&idle, duplicate));
+    assert!(state.try_start_mobile_wakeup_at(duplicate));
+    assert!(state
+        .batch_timer()
+        .deadline()
+        .is_some_and(|next| next > deadline));
+}
+
+#[test]
 fn idle_active_timer_enforces_10s_resume_floor_deterministically() {
     // (INV-7) compute_resumed_batch_wait_ms matches Zalo PC 10_000 ms floor math.
     assert_eq!(compute_resumed_batch_wait_ms(30_000, 0), 30_000);
@@ -1149,7 +1493,10 @@ fn sync_v2_early_last_idx_502_keeps_session_open_for_trailing_batches() {
     assert_eq!(state.step(), &SyncSessionStep::ReceivingBackup);
 
     // 4 seconds later (before 8s error-only grace), real metadata + message batches arrive.
-    assert_eq!(state.check_timeout_at(t0 + Duration::from_millis(4_210)), None);
+    assert_eq!(
+        state.check_timeout_at(t0 + Duration::from_millis(4_210)),
+        None
+    );
     assert_eq!(state.step(), &SyncSessionStep::ReceivingBackup);
     assert!(state.apply_control_event_at(
         &SyncControlEventV2::SyncV2Batch {
@@ -1174,7 +1521,10 @@ fn sync_v2_early_last_idx_502_keeps_session_open_for_trailing_batches() {
     assert_eq!(state.step(), &SyncSessionStep::ReceivingBackup);
 
     // 3 seconds of quiet after real data batches completes cleanly as Fulfilled.
-    assert_eq!(state.check_timeout_at(t0 + Duration::from_millis(7_600)), None);
+    assert_eq!(
+        state.check_timeout_at(t0 + Duration::from_millis(7_600)),
+        None
+    );
     assert_eq!(state.step(), &SyncSessionStep::Fulfilled);
 }
 
@@ -1220,10 +1570,16 @@ fn sync_v2_missing_is_last_after_metadata_fulfills_after_quiet_window() {
         t0 + Duration::from_millis(200),
     ));
     // Still ReceivingBackup before 6s quiet window elapses.
-    assert_eq!(state.check_timeout_at(t0 + Duration::from_millis(5_000)), None);
+    assert_eq!(
+        state.check_timeout_at(t0 + Duration::from_millis(5_000)),
+        None
+    );
     assert_eq!(state.step(), &SyncSessionStep::ReceivingBackup);
     // Once 6s quiet window passes without isLast, completes cleanly as Fulfilled (no 30s timeout).
-    assert_eq!(state.check_timeout_at(t0 + Duration::from_millis(6_300)), None);
+    assert_eq!(
+        state.check_timeout_at(t0 + Duration::from_millis(6_300)),
+        None
+    );
     assert_eq!(state.step(), &SyncSessionStep::Fulfilled);
 }
 
@@ -1465,7 +1821,10 @@ fn sync_v2_session_state_refreshes_last_activity_at_on_session_record_and_import
         },
         t0 + Duration::from_secs(5),
     );
-    assert_eq!(s1.check_timeout_at(t0 + Duration::from_millis(10_999)), None);
+    assert_eq!(
+        s1.check_timeout_at(t0 + Duration::from_millis(10_999)),
+        None
+    );
     assert_eq!(s1.step(), &SyncSessionStep::ReceivingBackup);
     assert_eq!(s1.check_timeout_at(t0 + Duration::from_secs(11)), None);
     assert_eq!(s1.step(), &SyncSessionStep::Fulfilled);

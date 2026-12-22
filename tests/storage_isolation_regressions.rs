@@ -210,6 +210,145 @@ fn schema_v8_migration_heals_duplicates_and_bad_senders() {
 }
 
 #[test]
+fn first_sync_persists_aliases_for_conversations_discovered_in_sqlite() {
+    let mut store = MessageStore::open(":memory:").unwrap();
+    let imported = [
+        Thread {
+            id: "100000000042".into(),
+            name: "Tên hồ sơ".into(),
+            presentation: zalo_rust::chat::SidebarPresentation {
+                contact_name: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+        Thread {
+            id: "200000000042".into(),
+            name: "Nhóm gia đình".into(),
+            is_group: true,
+            ..Default::default()
+        },
+    ];
+    persist_threads(&mut store, &imported).unwrap();
+    let aliases = std::collections::HashMap::from([
+        (imported[0].id.clone(), "Tên gợi nhớ 😊".into()),
+        (imported[1].id.clone(), "Không dùng tên này".into()),
+    ]);
+    let mut snapshot = Vec::new();
+    store.hydrate_threads(&mut snapshot, 100).unwrap();
+    store.apply_thread_aliases(&mut snapshot, &aliases).unwrap();
+
+    let mut reopened = Vec::new();
+    store.hydrate_thread_summaries(&mut reopened).unwrap();
+    for threads in [&snapshot, &reopened] {
+        let imported_contact = threads.iter().find(|t| t.id == imported[0].id).unwrap();
+        assert_eq!(imported_contact.name, "Tên gợi nhớ 😊");
+        assert!(imported_contact.presentation.contact_name);
+        assert_eq!(
+            threads.iter().find(|t| t.is_group).unwrap().name,
+            "Nhóm gia đình"
+        );
+    }
+}
+
+#[test]
+fn e2ee_display_content_survives_replay_and_upgrades_a_cached_placeholder() {
+    use zalo_rust::chat::merge_thread_into;
+    use zalo_rust::e2ee::{E2EE_UNDECRYPTABLE_STICKER, E2EE_UNDECRYPTABLE_TEXT};
+    use zalo_rust::message_model::MessageKind;
+
+    let thread_id = "100000000042";
+    let thread_with = |message: &ChatMessage| Thread {
+        id: thread_id.into(),
+        messages: vec![message.clone()],
+        ..Default::default()
+    };
+    let to_stored = |message: &ChatMessage| StoredMessage {
+        thread_id: thread_id.into(),
+        ..StoredMessage::from(message)
+    };
+    let cases = [
+        (
+            E2EE_UNDECRYPTABLE_TEXT,
+            ChatMessage {
+                text: "Chào bạn".into(),
+                kind: MessageKind::Text,
+                ..Default::default()
+            },
+        ),
+        (
+            E2EE_UNDECRYPTABLE_STICKER,
+            ChatMessage {
+                text: "[Nhãn dán]".into(),
+                kind: MessageKind::Sticker,
+                sticker_id: Some(42),
+                ..Default::default()
+            },
+        ),
+    ];
+
+    for (unavailable, mut content) in cases {
+        content.id = "8543437610001".into();
+        content.ts = 1_795_977_700_000;
+        let fallback = ChatMessage {
+            id: content.id.clone(),
+            ts: content.ts,
+            text: unavailable.into(),
+            kind: content.kind,
+            ..Default::default()
+        };
+        let mut store = MessageStore::open(":memory:").unwrap();
+        let stored_thread = StoredThread {
+            thread_id: thread_id.into(),
+            ..Default::default()
+        };
+        let mut fallback_row = to_stored(&fallback);
+        fallback_row.raw_json = "{}".into(); // Imported history can carry metadata with the marker.
+        let content_row = to_stored(&content);
+        store
+            .upsert_sync_batch(&[stored_thread], &[fallback_row.clone()])
+            .unwrap();
+        assert_eq!(store.messages_for(thread_id, 10).unwrap()[0].text, unavailable);
+
+        store
+            .upsert_sync_batch(&[], &[content_row, fallback_row])
+            .unwrap();
+        let rows = store.messages_for(thread_id, 10).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].text, content.text);
+
+        let mut threads = vec![thread_with(&fallback)];
+        store.hydrate_threads(&mut threads, 10).unwrap();
+        let hydrated = &threads[0];
+        assert_eq!(hydrated.messages.len(), 1);
+        assert_eq!(hydrated.messages[0].text, content.text);
+        assert_eq!(hydrated.messages[0].sticker_id, content.sticker_id);
+        assert_eq!(hydrated.preview, content.text);
+
+        let mut summaries = vec![Thread {
+            id: thread_id.into(),
+            preview: unavailable.into(),
+            presentation: zalo_rust::chat::SidebarPresentation {
+                last_message_id: content.id.clone(),
+                last_message_ts: content.ts,
+                ..Default::default()
+            },
+            ..Default::default()
+        }];
+        store.hydrate_thread_summaries(&mut summaries).unwrap();
+        assert_eq!(summaries[0].preview, content.text);
+
+        let mut displayed = thread_with(&fallback);
+        merge_thread_into(&mut displayed, thread_with(&content), true);
+        merge_thread_into(&mut displayed, thread_with(&fallback), true);
+        assert_eq!(displayed.messages.len(), 1);
+        assert_eq!(displayed.messages[0].text, content.text);
+        assert_eq!(displayed.messages[0].sticker_id, content.sticker_id);
+        assert_eq!(displayed.preview, content.text);
+    }
+}
+
+#[test]
 fn upsert_promotes_local_and_client_id_aliases() {
     let mut store = MessageStore::open(":memory:").unwrap();
     store

@@ -181,15 +181,15 @@ pub const PALETTE_COMMANDS: [PaletteCommand; 13] = [
     },
 ];
 
-/// Compact 4-line pure 7-bit ASCII `ctdozlite` badge pinned to the bottom-left sidebar corner.
+/// Compact 4-line pure 7-bit ASCII `ZASLOP` badge pinned to the bottom-left sidebar corner.
 pub const SIDEBAR_ASCII_LOGO: [&str; 4] = [
-    " __  _     _          _ _ _",
-    "/ _|| |_ _| |___  ___| (_) |_ ___",
-    "\\__||  _/ _ / _ \\|_ /| | |  _/ -_)",
-    "    |_| \\___\\___//__||_|_|\\__\\___|",
+    " ____    _    ___  _     ___  ___",
+    "|_  /   /_\\  / __|| |   / _ \\| _ \\",
+    " / /   / _ \\ \\__ \\| |__| (_) |  _/",
+    "/___| /_/ \\_\\|___/|____|\\___/|_|",
 ];
 
-/// Responsive height for the bottom-left `ctdozlite` ASCII corner badge.
+/// Responsive height for the bottom-left `ZASLOP` ASCII corner badge.
 ///
 /// Collapses to a 1-line label on narrow/short terminals and hides completely on tiny screens
 /// so resizing never clips or shifts borders.
@@ -3198,7 +3198,7 @@ fn render_splash(f: &mut Frame, area: Rect, app: &TuiApp) {
     let para = Paragraph::new(rows)
         .block(
             Block::default()
-                .title(format!(" {} ctdozlite ", spinner_frame()))
+                .title(format!(" {} Zaslop ", spinner_frame()))
                 .borders(Borders::ALL)
                 .border_type(BorderType::Rounded)
                 .border_style(Style::default().fg(theme::ACCENT)),
@@ -3275,7 +3275,7 @@ fn ui_draw(f: &mut Frame, app: &mut TuiApp<'_>) {
     let total_unread: usize = app.unread.values().sum();
     let mut header_spans = vec![
         Span::styled(
-            " ctdozlite ",
+            " Zaslop ",
             Style::default()
                 .fg(theme::ACCENT)
                 .add_modifier(Modifier::BOLD),
@@ -3539,7 +3539,7 @@ fn ui_draw(f: &mut Frame, app: &mut TuiApp<'_>) {
             f.render_widget(brand, side_parts[2]);
         } else if brand_h >= 2 {
             let brand = Paragraph::new(Line::from(Span::styled(
-                " ctdozlite",
+                " Zaslop",
                 Style::default()
                     .fg(theme::MUTED)
                     .add_modifier(Modifier::BOLD),

@@ -12,10 +12,15 @@ pub mod chat;
 pub mod clock;
 pub mod crypto;
 pub mod doc_preview;
+pub mod e2ee;
+pub mod e2ee_manager;
+pub mod e2ee_store;
 pub mod endpoints;
 pub mod feed;
 pub mod gui;
 pub mod history_sync;
+#[cfg(target_os = "windows")]
+pub mod winui;
 /// Location parsing, Web Mercator tile math, stitching, and cookieless tile fetching.
 pub mod location;
 pub mod logger;

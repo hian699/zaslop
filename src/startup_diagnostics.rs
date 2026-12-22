@@ -24,8 +24,8 @@ pub fn format_gui_startup_error(raw: &str) -> String {
             Cách khắc phục:\n\
             1. Cập nhật driver card đồ họa (Intel / NVIDIA / AMD) hỗ trợ OpenGL 2.0+ \
             (lỗi này thường xảy ra khi Windows 10 đang dùng Microsoft Basic Display Adapter, chạy trên máy ảo hoặc qua Remote Desktop).\n\
-            2. Nếu chạy bản portable trên máy không có GPU/driver OpenGL 2.0+, tải opengl32.dll (Mesa3D software renderer, bản x64) và đặt cùng thư mục với ctdozlite.exe.\n\
-            3. Hoặc khởi chạy bằng giao diện dòng lệnh: ctdozlite --tui"
+            2. Nếu chạy bản portable trên máy không có GPU/driver OpenGL 2.0+, tải opengl32.dll (Mesa3D software renderer, bản x64) và đặt cùng thư mục với zaslop.exe.\n\
+            3. Hoặc khởi chạy bằng giao diện dòng lệnh: zaslop --tui"
         )
     } else {
         format!("Không thể khởi chạy GUI: {raw}")

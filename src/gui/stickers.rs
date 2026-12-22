@@ -43,7 +43,7 @@ pub(super) struct PresetSticker {
 }
 
 /// Built-in featured Zalo sticker packs (`(cate_id, title)`).
-pub(super) const AMI_FAT_CAT_CATE_ID: u64 = 99901;
+pub(crate) const AMI_FAT_CAT_CATE_ID: u64 = 99901;
 
 pub(super) const AMI_FAT_CAT_ITEMS: &[(u64, &str, &[u8], &[u8])] = &[
     (999001, "01. Múa bụng cười hả hê", include_bytes!("../assets/ami_fat_cat/ami_fat_cat_01.png"), include_bytes!("../assets/ami_fat_cat/ami_fat_cat_01.gif")),
@@ -63,7 +63,7 @@ pub(super) const AMI_FAT_CAT_ITEMS: &[(u64, &str, &[u8], &[u8])] = &[
     (999015, "15. Nhảy lắc mông rung lắc", include_bytes!("../assets/ami_fat_cat/ami_fat_cat_15.png"), include_bytes!("../assets/ami_fat_cat/ami_fat_cat_15.gif")),
 ];
 
-pub(super) fn get_ami_fat_cat_gif(sticker_id: u64) -> Option<(&'static str, &'static [u8], &'static [u8])> {
+pub(crate) fn get_ami_fat_cat_gif(sticker_id: u64) -> Option<(&'static str, &'static [u8], &'static [u8])> {
     AMI_FAT_CAT_ITEMS
         .iter()
         .find(|&&(sid, _, _, _)| sid == sticker_id)
@@ -85,26 +85,26 @@ pub(super) const FEATURED_PACK_TABS: &[(u64, &str)] = &[
 ];
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-pub(super) struct CustomStickerPack {
-    pub(super) cate_id: u64,
-    pub(super) name: String,
-    pub(super) sticker_ids: Vec<u64>,
+pub(crate) struct CustomStickerPack {
+    pub(crate) cate_id: u64,
+    pub(crate) name: String,
+    pub(crate) sticker_ids: Vec<u64>,
     #[serde(default = "default_sticker_type_7")]
-    pub(super) sticker_type: u32,
+    pub(crate) sticker_type: u32,
 }
 
 fn default_sticker_type_7() -> u32 {
     7
 }
 
-pub(super) fn load_custom_sticker_packs() -> Vec<CustomStickerPack> {
+pub(crate) fn load_custom_sticker_packs() -> Vec<CustomStickerPack> {
     std::fs::read_to_string("custom_stickers.json")
         .ok()
         .and_then(|s| serde_json::from_str::<Vec<CustomStickerPack>>(&s).ok())
         .unwrap_or_default()
 }
 
-pub(super) fn export_custom_stickers_template(path: &str) -> std::io::Result<()> {
+pub(crate) fn export_custom_stickers_template(path: &str) -> std::io::Result<()> {
     let sample = vec![CustomStickerPack {
         cate_id: 99001,
         name: "Custom Pack Mẫu".into(),
@@ -115,7 +115,7 @@ pub(super) fn export_custom_stickers_template(path: &str) -> std::io::Result<()>
     std::fs::write(path, text)
 }
 
-pub(super) fn builtin_pack_stickers(cate_id: u64) -> Option<Vec<crate::chat::StickerItem>> {
+pub(crate) fn builtin_pack_stickers(cate_id: u64) -> Option<Vec<crate::chat::StickerItem>> {
     if cate_id == AMI_FAT_CAT_CATE_ID {
         return Some(
             AMI_FAT_CAT_ITEMS
@@ -125,6 +125,7 @@ pub(super) fn builtin_pack_stickers(cate_id: u64) -> Option<Vec<crate::chat::Sti
                     cate_id: AMI_FAT_CAT_CATE_ID,
                     sticker_type: 7,
                     label: label.to_string(),
+                    ..Default::default()
                 })
                 .collect(),
         );
@@ -141,6 +142,7 @@ pub(super) fn builtin_pack_stickers(cate_id: u64) -> Option<Vec<crate::chat::Sti
                         cate_id: custom.cate_id,
                         sticker_type: custom.sticker_type,
                         label: format!("{} #{}", custom.name, i + 1),
+                        ..Default::default()
                     })
                     .collect(),
             );
@@ -170,6 +172,7 @@ pub(super) fn builtin_pack_stickers(cate_id: u64) -> Option<Vec<crate::chat::Sti
                 cate_id,
                 sticker_type: 7,
                 label: format!("{name} #{}", i + 1),
+                ..Default::default()
             })
             .collect(),
     )
@@ -241,7 +244,7 @@ pub(super) const ONION_STICKERS: &[PresetSticker] = &[
 
 /// Instant contextual sticker suggestions mapped from Vietnamese/English keywords, emoticons, and emojis.
 /// Returns `(canonical_api_keyword, instant_preset_stickers)`.
-pub(super) fn instant_contextual_stickers(raw_input: &str) -> Option<(&'static str, Vec<crate::chat::StickerItem>)> {
+pub(crate) fn instant_contextual_stickers(raw_input: &str) -> Option<(&'static str, Vec<crate::chat::StickerItem>)> {
     let trimmed = raw_input.trim();
     if trimmed.is_empty() || trimmed.contains('\n') {
         return None;
@@ -907,6 +910,7 @@ pub(super) fn instant_contextual_stickers_exact(trimmed: &str) -> Option<(&'stat
             cate_id,
             sticker_type: 7,
             label: format!("{label_prefix} #{}", idx + 1),
+            ..Default::default()
         })
         .collect();
     Some((api_kw, items))
@@ -1356,6 +1360,7 @@ impl ZaloGuiApp {
                         cate_id: p.cate_id,
                         sticker_type: p.sticker_type,
                         label: p.label.to_string(),
+                        ..Default::default()
                     })
                     .collect();
                 self.render_sticker_items_grid_columns(
@@ -2202,7 +2207,7 @@ impl ZaloGuiApp {
             && (2..=32).contains(&char_count)
         {
             // Alphabetic Vietnamese/English chat input: query the exact normalized phrase
-            // so Zalo's live `/suggest/stickers` + `/search` APIs return specific stickers
+            // so Zalo's suggestion API returns specific stickers
             // for `"khóc"`, `"nhớ"`, `"cố lên"`, `"mệt quá"`, `"đi chơi"`, `"trà sữa"`, etc.
             Some(low.clone())
         } else if let Some((api_kw, _)) = &instant_match {
@@ -2241,24 +2246,21 @@ impl ZaloGuiApp {
             }
         }
 
-        const EXCLUDED_PACKS: &[u64] = &[
-            0, 50, 10788, 11190, 11984, 11998, 12002, 12003, 12024, 12658,
-        ];
         let mut out: Vec<crate::chat::StickerItem> = Vec::new();
         let mut seen = HashSet::new();
 
         // Prioritize live Zalo API stickers first once loaded; use curated presets as instant 0ms
         // fallback while the live query is in flight or to top up sparse results.
         if let Some(api_items) = self.composer_sticker_cache.get(&kw) {
-            for it in api_items.iter().take(18) {
-                if !EXCLUDED_PACKS.contains(&it.cate_id) && seen.insert(it.sticker_id) {
+            for it in api_items.iter().take(16) {
+                if seen.insert((it.cate_id, it.sticker_id)) {
                     out.push(it.clone());
                 }
             }
         }
         if let Some((_, preset_items)) = instant_match {
             for it in preset_items {
-                if !EXCLUDED_PACKS.contains(&it.cate_id) && seen.insert(it.sticker_id) {
+                if seen.insert((it.cate_id, it.sticker_id)) {
                     out.push(it);
                 }
             }

@@ -133,6 +133,13 @@ pub fn compute_preset_timestamp(now_ts: i64, preset: SchedulePreset) -> i64 {
 
 /// Parse user-entered schedule time (`+15m`, `+2h`, `HH:MM`, `DD/MM/YYYY HH:MM`, `YYYY-MM-DD HH:MM`).
 pub fn parse_custom_schedule_input(input: &str, now_ts: i64) -> Result<i64, String> {
+    let relative = |amount: i64, scale: i64| {
+        amount
+            .checked_mul(scale)
+            .and_then(|seconds| now_ts.checked_add(seconds))
+            .filter(|ts| Local.timestamp_opt(*ts, 0).single().is_some())
+            .ok_or_else(|| "Thời gian hẹn giờ vượt quá giới hạn".to_string())
+    };
     let s = input.trim();
     if s.is_empty() {
         return Err(
@@ -149,7 +156,7 @@ pub fn parse_custom_schedule_input(input: &str, now_ts: i64) -> Result<i64, Stri
             if n <= 0 {
                 return Err("Thời gian hẹn giờ phải lớn hơn thời điểm hiện tại".into());
             }
-            return Ok(now_ts + n * 60);
+            return relative(n, 60);
         }
         if let Some(hours) = rest.strip_suffix('h').or_else(|| rest.strip_suffix('g')) {
             let n: i64 = hours
@@ -159,7 +166,7 @@ pub fn parse_custom_schedule_input(input: &str, now_ts: i64) -> Result<i64, Stri
             if n <= 0 {
                 return Err("Thời gian hẹn giờ phải lớn hơn thời điểm hiện tại".into());
             }
-            return Ok(now_ts + n * 3600);
+            return relative(n, 3600);
         }
     }
 
@@ -175,7 +182,7 @@ pub fn parse_custom_schedule_input(input: &str, now_ts: i64) -> Result<i64, Stri
             if n <= 0 {
                 return Err("Thời gian hẹn giờ phải lớn hơn thời điểm hiện tại".into());
             }
-            return Ok(now_ts + n);
+            return relative(n, 1);
         }
     }
     if let Some(mins) = rel_cand
@@ -187,7 +194,7 @@ pub fn parse_custom_schedule_input(input: &str, now_ts: i64) -> Result<i64, Stri
             if n <= 0 {
                 return Err("Thời gian hẹn giờ phải lớn hơn thời điểm hiện tại".into());
             }
-            return Ok(now_ts + n * 60);
+            return relative(n, 60);
         }
     }
     if let Some(hours) = rel_cand
@@ -198,7 +205,7 @@ pub fn parse_custom_schedule_input(input: &str, now_ts: i64) -> Result<i64, Stri
             if n <= 0 {
                 return Err("Thời gian hẹn giờ phải lớn hơn thời điểm hiện tại".into());
             }
-            return Ok(now_ts + n * 3600);
+            return relative(n, 3600);
         }
     }
     for fmt in [
@@ -520,6 +527,15 @@ pub fn mark_scheduled_failed(db_path: &str, id: i64, err: &str) -> Result<()> {
     conn.execute(
         "UPDATE scheduled_messages SET status = 'failed', error_msg = ?1 WHERE id = ?2",
         params![err, id],
+    )?;
+    Ok(())
+}
+
+pub(crate) fn release_scheduled_claim(db_path: &str, id: i64) -> Result<()> {
+    let conn = open_scheduler_db(db_path)?;
+    conn.execute(
+        "UPDATE scheduled_messages SET status = 'pending' WHERE id = ?1 AND status = 'sending'",
+        params![id],
     )?;
     Ok(())
 }

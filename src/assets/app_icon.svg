@@ -1,108 +1,102 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
   <defs>
-    <linearGradient id="bg" x1="0%" y1="0%" x2="0%" y2="100%">
-      <stop offset="0%" stop-color="#0072FF" />
-      <stop offset="100%" stop-color="#005CF2" />
+    <clipPath id="tileClip">
+      <rect width="512" height="512" rx="116" />
+    </clipPath>
+
+    <clipPath id="topBarClip">
+      <rect x="162" y="150" width="188" height="46" rx="23" />
+    </clipPath>
+
+    <clipPath id="botBarClip">
+      <rect x="162" y="276" width="188" height="46" rx="23" />
+    </clipPath>
+
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0084FF" />
+      <stop offset="52%" stop-color="#005EF5" />
+      <stop offset="100%" stop-color="#003ED6" />
     </linearGradient>
 
-    <linearGradient id="cyan" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#00C4FF" />
-      <stop offset="100%" stop-color="#009EFF" />
+    <radialGradient id="ambientSheen" cx="22%" cy="16%" r="58%">
+      <stop offset="0%" stop-color="#56D2FF" stop-opacity="0.34" />
+      <stop offset="55%" stop-color="#0088FF" stop-opacity="0.08" />
+      <stop offset="100%" stop-color="#0044DD" stop-opacity="0" />
+    </radialGradient>
+
+    <linearGradient id="bubbleFill" x1="15%" y1="5%" x2="85%" y2="95%">
+      <stop offset="0%" stop-color="#FFFFFF" />
+      <stop offset="70%" stop-color="#F7FAFF" />
+      <stop offset="100%" stop-color="#EAF2FF" />
     </linearGradient>
 
-    <linearGradient id="zShadeDiag" x1="100%" y1="0%" x2="0%" y2="100%">
-      <stop offset="0%" stop-color="#F1F5F9" />
-      <stop offset="100%" stop-color="#D7E0EB" />
+    <linearGradient id="zBarTop" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0071FF" />
+      <stop offset="100%" stop-color="#004CE0" />
     </linearGradient>
 
-    <linearGradient id="zShadeBot" x1="0%" y1="100%" x2="100%" y2="0%">
-      <stop offset="0%" stop-color="#CFD8E3" />
-      <stop offset="60%" stop-color="#E6ECF2" />
-      <stop offset="100%" stop-color="#FFFFFF" />
+    <linearGradient id="zBarBot" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0068FF" />
+      <stop offset="100%" stop-color="#0044D4" />
+    </linearGradient>
+
+    <linearGradient id="zDiag" x1="100%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#00DEFF" />
+      <stop offset="48%" stop-color="#00B4FF" />
+      <stop offset="100%" stop-color="#0080FF" />
+    </linearGradient>
+
+    <linearGradient id="dropletFill" x1="15%" y1="10%" x2="85%" y2="90%">
+      <stop offset="0%" stop-color="#2AE4FF" />
+      <stop offset="50%" stop-color="#00C4FF" />
+      <stop offset="100%" stop-color="#0090FF" />
+    </linearGradient>
+
+    <linearGradient id="rimGrad" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.34" />
+      <stop offset="50%" stop-color="#FFFFFF" stop-opacity="0.06" />
+      <stop offset="100%" stop-color="#002288" stop-opacity="0.22" />
     </linearGradient>
   </defs>
 
-  
-  <rect width="512" height="512" rx="116" fill="url(#bg)" />
+  <g clip-path="url(#tileClip)">
+    <rect width="512" height="512" fill="url(#bg)" />
+    <rect width="512" height="512" fill="url(#ambientSheen)" />
+    <rect x="3" y="3" width="506" height="506" rx="113" fill="none" stroke="url(#rimGrad)" stroke-width="6" />
+  </g>
 
-  
-  <path d="M 406 114
-       A 206 206 0 0 0 91 374
-       L 246 195
-       L 104 336
-       A 175 175 0 0 1 359 114
-       Z" fill="#FFFFFF" />
+  <path
+    d="M 186 100 L 326 100 A 104 104 0 0 1 430 204 L 430 296 A 104 104 0 0 1 326 400 L 218 400 C 178 400, 146 432, 98 448 C 92 449, 89 444, 92 439 C 108 412, 114 388, 102 360 C 89 341, 82 319, 82 296 L 82 204 A 104 104 0 0 1 186 100 Z"
+    fill="#001E73"
+    opacity="0.24"
+  />
 
-  
-  <path d="M 426 141
-       A 206 206 0 0 1 135 419
-       L 168 401
-       A 175 175 0 0 0 404 164
-       Z" fill="#FFFFFF" />
+  <path
+    d="M 186 86 L 326 86 A 104 104 0 0 1 430 190 L 430 282 A 104 104 0 0 1 326 386 L 218 386 C 178 386, 146 418, 98 434 C 92 435, 89 430, 92 425 C 108 398, 114 374, 102 346 C 89 327, 82 305, 82 282 L 82 190 A 104 104 0 0 1 186 86 Z"
+    fill="url(#bubbleFill)"
+  />
 
-  
-  <path d="M 68 178
-       C 94 114, 156 72, 234 65
-       C 162 84, 108 124, 68 178
-       Z" fill="url(#cyan)" />
-  <path d="M 80 264
-       C 74 176, 120 106, 198 76
-       C 128 118, 92 184, 80 264
-       Z" fill="url(#cyan)" />
+  <rect x="162" y="150" width="188" height="46" rx="23" fill="url(#zBarTop)" />
+  <rect x="162" y="276" width="188" height="46" rx="23" fill="url(#zBarBot)" />
 
-  
-  <path d="M 432 238
-       C 438 334, 374 416, 280 440
-       C 362 406, 418 330, 432 238
-       Z" fill="url(#cyan)" />
-  <path d="M 450 322
-       C 424 388, 360 434, 280 440
-       C 356 420, 414 378, 450 322
-       Z" fill="url(#cyan)" />
+  <g clip-path="url(#topBarClip)">
+    <line x1="316" y1="173" x2="220" y2="258" stroke="#002280" stroke-opacity="0.28" stroke-width="58" stroke-linecap="round" />
+  </g>
+  <g clip-path="url(#botBarClip)">
+    <line x1="292" y1="214" x2="196" y2="299" stroke="#002280" stroke-opacity="0.28" stroke-width="58" stroke-linecap="round" />
+  </g>
 
-  
-  <path d="M 420 131
-       L 428 142
-       L 260 308
-       Z" fill="url(#cyan)" />
+  <line x1="327" y1="173" x2="185" y2="299" stroke="url(#zDiag)" stroke-width="46" stroke-linecap="round" />
+  <line x1="313" y1="175" x2="201" y2="275" stroke="#B6F8FF" stroke-opacity="0.34" stroke-width="7" stroke-linecap="round" />
 
-  
-  <path d="M 111 434
-       C 148 386, 214 376, 290 383
-       C 214 390, 152 404, 111 434
-       Z" fill="url(#cyan)" />
-
-  
-  <path d="M 184 130
-       L 401 130
-       L 225 324
-       L 378 324
-       L 340 368
-       L 234 368
-       C 156 368, 108 400, 78 464
-       C 84 402, 114 354, 158 308
-       L 285 178
-       L 141 178
-       Z" fill="#FFFFFF" />
-
-  
-  <path d="M 392 136
-       L 225 324
-       L 176 341
-       Z" fill="url(#zShadeDiag)" />
-
-  
-  <path d="M 78 464
-       C 110 382, 166 346, 240 346
-       L 358 346
-       L 340 368
-       L 234 368
-       C 156 368, 108 400, 78 464
-       Z" fill="url(#zShadeBot)" />
-
-  
-  <path d="M 388 138
-       L 334 166
-       L 216 298
-       Z" fill="url(#cyan)" />
+  <path
+    d="M 380 384 C 398 379, 428 386, 434 406 C 440 426, 422 442, 403 436 C 383 430, 378 404, 380 384 Z"
+    fill="#001E73"
+    opacity="0.24"
+  />
+  <path
+    d="M 380 374 C 398 369, 428 376, 434 396 C 440 416, 422 432, 403 426 C 383 420, 378 394, 380 374 Z"
+    fill="url(#dropletFill)"
+  />
+  <circle cx="404" cy="396" r="6.5" fill="#FFFFFF" opacity="0.65" />
 </svg>

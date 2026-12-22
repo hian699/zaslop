@@ -66,15 +66,19 @@ pub fn parse_secret_key(zpw_enk: &str) -> Vec<u8> {
     trimmed.as_bytes().to_vec()
 }
 
-pub fn md5_hex(s: &str) -> String {
+pub fn md5_hex_bytes(bytes: &[u8]) -> String {
     let mut h = Md5::new();
-    h.update(s.as_bytes());
+    h.update(bytes);
     let out = h.finalize();
     out.iter().fold(String::with_capacity(32), |mut acc, b| {
         use std::fmt::Write;
         let _ = write!(acc, "{b:02x}");
         acc
     })
+}
+
+pub fn md5_hex(s: &str) -> String {
+    md5_hex_bytes(s.as_bytes())
 }
 
 /// `getSignKey(tag, params)` = md5("zsecure" + tag + sorted_values_concat).

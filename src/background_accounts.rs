@@ -208,7 +208,22 @@ async fn listen(account: AccountProfile, sink: ActivitySink) {
             continue;
         }
         let mut touched = known.clone();
-        crate::chat::merge_previews_for_account(&mut touched, &event.payload, Some(&uin));
+        let deletions = crate::chat::merge_previews_and_deletions(
+            &mut touched,
+            &event.payload,
+            Some(&uin),
+            session.login.as_ref().map(|login| login.send2me_id.as_str()),
+        );
+        if !deletions.is_empty() {
+            let account = uin.clone();
+            let _ = tokio::task::spawn_blocking(move || {
+                if account_manager::session_snapshot_path(&account).exists() {
+                    crate::chat::persist_message_deletions(&account, &deletions)
+                } else {
+                    Ok(())
+                }
+            }).await;
+        }
         touched.retain(|t| !t.messages.is_empty());
         if touched.is_empty() {
             continue;

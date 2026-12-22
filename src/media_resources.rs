@@ -123,10 +123,11 @@ pub async fn fetch_bounded(
     ticket: u64,
 ) -> Result<Vec<u8>, MediaError> {
     generation.check(ticket)?;
+    let fetch_url = crate::e2ee::strip_e2ee_media_url(url);
     let operation = async {
         read_bounded_response(
             client
-                .get(url)
+                .get(&fetch_url)
                 .timeout(Duration::from_secs(20))
                 .send()
                 .await
@@ -139,7 +140,7 @@ pub async fn fetch_bounded(
         .await
         .map_err(|_| MediaError::Timeout)??;
     generation.check(ticket)?;
-    Ok(bytes)
+    crate::e2ee::decrypt_e2ee_media_bytes(url, &bytes).map_err(|_| MediaError::Decoder)
 }
 
 /// An exclusive private file that removes its partial data on every uncommitted drop.

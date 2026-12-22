@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 1000 1000">
+  <g transform="translate(0, 1000) scale(1, -1)">
+    <path fill="currentColor" d="M250 500A250 250 0 0 1 750 500A250 250 0 0 1 250 500"/>
+  </g>
+</svg>

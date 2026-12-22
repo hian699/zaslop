@@ -44,7 +44,7 @@ fn issue301_windows_tray_notification_respects_mode_and_mask() {
             Some(("Nguyễn An", "Alo")),
             "Bạn có tin nhắn mới",
         ),
-        Some(("ctdozlite".to_string(), "Có 3 tin nhắn mới".to_string()))
+        Some(("Zaslop".to_string(), "Có 3 tin nhắn mới".to_string()))
     );
 
     assert_eq!(
@@ -55,7 +55,7 @@ fn issue301_windows_tray_notification_respects_mode_and_mask() {
             Some(("Nguyễn An", "Alo")),
             "Bạn có tin nhắn mới",
         ),
-        Some(("ctdozlite".to_string(), "Có 3 tin nhắn mới".to_string()))
+        Some(("Zaslop".to_string(), "Có 3 tin nhắn mới".to_string()))
     );
 
     assert_eq!(
@@ -77,7 +77,7 @@ fn issue301_windows_tray_notification_respects_mode_and_mask() {
             Some(("Nguyễn An", "Bí mật")),
             "Bạn có tin nhắn mới",
         ),
-        Some(("ctdozlite".to_string(), "Bạn có thông báo mới".to_string()))
+        Some(("Zaslop".to_string(), "Bạn có thông báo mới".to_string()))
     );
 
     assert_eq!(
@@ -88,7 +88,7 @@ fn issue301_windows_tray_notification_respects_mode_and_mask() {
             None,
             "Tin nhắn mới",
         ),
-        Some(("ctdozlite".to_string(), "Tin nhắn mới".to_string()))
+        Some(("Zaslop".to_string(), "Tin nhắn mới".to_string()))
     );
 }
 

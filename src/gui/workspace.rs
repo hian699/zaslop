@@ -2687,25 +2687,36 @@ impl ZaloGuiApp {
                                         .color(pal.text_primary),
                                     |ui| {
                                         style_context_menu(ui, pal, 156.0);
-                                        let categories = [
-                                            ("Khách hàng", Color32::from_rgb(239, 68, 68)),
-                                            ("Gia đình", Color32::from_rgb(34, 197, 94)),
-                                            ("Công việc", Color32::from_rgb(249, 115, 22)),
-                                            ("Bạn bè", Color32::from_rgb(168, 85, 247)),
-                                            ("Trả lời sau", Color32::from_rgb(234, 179, 8)),
-                                            ("Đồng nghiệp", Color32::from_rgb(59, 130, 246)),
-                                        ];
+                                        let categories: Vec<(String, Color32)> =
+                                            if !self.synced_conversation_labels.is_empty() {
+                                                self.synced_conversation_labels
+                                                    .iter()
+                                                    .map(|lbl| {
+                                                        let (r, g, b) = crate::chat::normalize_zalo_label_color_rgb(&lbl.color);
+                                                        (lbl.text.clone(), Color32::from_rgb(r, g, b))
+                                                    })
+                                                    .collect()
+                                            } else {
+                                                vec![
+                                                    ("Khách hàng".to_string(), Color32::from_rgb(217, 27, 27)),
+                                                    ("Gia đình".to_string(), Color32::from_rgb(75, 195, 119)),
+                                                    ("Công việc".to_string(), Color32::from_rgb(255, 105, 5)),
+                                                    ("Bạn bè".to_string(), Color32::from_rgb(111, 63, 207)),
+                                                    ("Trả lời sau".to_string(), Color32::from_rgb(240, 176, 4)),
+                                                    ("Đồng nghiệp".to_string(), Color32::from_rgb(0, 104, 255)),
+                                                ]
+                                            };
                                         for (cat_name, dot_col) in categories {
-                                            let is_cur = cur_label.as_deref() == Some(cat_name);
+                                            let is_cur = cur_label.as_deref() == Some(cat_name.as_str());
                                             if context_menu_color_dot_item(
-                                                ui, cat_name, dot_col, is_cur, pal,
+                                                ui, &cat_name, dot_col, is_cur, pal,
                                             )
                                             .clicked()
                                             {
                                                 let next_lbl = if is_cur {
                                                     None
                                                 } else {
-                                                    Some(cat_name.to_string())
+                                                    Some(cat_name)
                                                 };
                                                 pending_ctx_action =
                                                     Some(ThreadCtxAction::SetLabel(
@@ -3097,9 +3108,9 @@ impl ZaloGuiApp {
                         if self.unread_counts.remove(&tid).is_some() {
                             let total_unread: usize = self.unread_counts.values().sum();
                             let title = if total_unread > 0 {
-                                format!("({total_unread}) ctdozlite")
+                                format!("({total_unread}) Zaslop")
                             } else {
-                                "ctdozlite".to_string()
+                                "Zaslop".to_string()
                             };
                             ctx.send_viewport_cmd(egui::ViewportCommand::Title(title));
                         }
@@ -3199,13 +3210,41 @@ impl ZaloGuiApp {
                             }
                         }
                         ThreadCtxAction::SetLabel(tid, lbl_opt) => {
+                            let is_group = self
+                                .threads
+                                .iter()
+                                .find(|t| t.id == tid)
+                                .is_some_and(|t| t.is_group);
+                            let label_id = lbl_opt.as_deref().and_then(|name| {
+                                self.synced_conversation_labels
+                                    .iter()
+                                    .find(|l| l.text == name)
+                                    .map(|l| l.id)
+                            });
                             if let Some(lbl) = lbl_opt {
-                                self.settings.thread_labels.insert(tid, lbl.clone());
+                                self.settings.thread_labels.insert(tid.clone(), lbl.clone());
                                 self.show_toast(format!("🏷️ Đã phân loại: {lbl}"));
                             } else {
                                 self.settings.thread_labels.remove(&tid);
                                 self.show_toast("Đã bỏ thẻ phân loại");
                             }
+                            if !self.synced_conversation_labels.is_empty() {
+                                self.synced_conversation_labels =
+                                    crate::chat::apply_label_assignment(
+                                        &self.synced_conversation_labels,
+                                        &tid,
+                                        is_group,
+                                        label_id,
+                                    );
+                                if let Some(tx) = WORKER_TX.get() {
+                                    let _ = tx.send(WorkerCmd::AssignConversationLabel {
+                                        thread_id: tid,
+                                        is_group,
+                                        label_id,
+                                    });
+                                }
+                            }
+                            self.thread_list_cache = None;
                             self.settings.save();
                         }
                         ThreadCtxAction::AssignFolder(tid, fname, add) => {
@@ -3241,9 +3280,9 @@ impl ZaloGuiApp {
                             }
                             let total_unread: usize = self.unread_counts.values().sum();
                             let title = if total_unread > 0 {
-                                format!("({total_unread}) ctdozlite")
+                                format!("({total_unread}) Zaslop")
                             } else {
-                                "ctdozlite".to_string()
+                                "Zaslop".to_string()
                             };
                             ctx.send_viewport_cmd(egui::ViewportCommand::Title(title));
                             if let Some(tx) = WORKER_TX.get() {
@@ -7294,7 +7333,7 @@ impl ZaloGuiApp {
                                             }
                                         } else {
                                             format!(
-                                                "🚀 Đã có bản cập nhật mới ctdozlite v{} trên GitHub Releases!",
+                                                "🚀 Đã có bản cập nhật mới Zaslop v{} trên GitHub Releases!",
                                                 upd.latest_version
                                             )
                                         };
@@ -8447,6 +8486,8 @@ impl ZaloGuiApp {
                                     };
                                     if let Some(tx) = WORKER_TX.get() {
                                         let _ = tx.send(WorkerCmd::React {
+                                            uin: self.user_uin.clone(),
+                                            epoch: crate::account_manager::account_epoch(),
                                             to_id: thread_id.clone(),
                                             is_group,
                                             msg: m,
@@ -8792,6 +8833,7 @@ impl ZaloGuiApp {
                                         self.voice_loading_msg_id = Some(msg_id.clone());
                                         if let Some(tx) = WORKER_TX.get() {
                                             let _ = tx.send(WorkerCmd::PlayVoice {
+                                                launch_external_on_error: true,
                                                 url,
                                                 file_name,
                                                 msg_id,
@@ -9609,6 +9651,7 @@ impl ZaloGuiApp {
                                             paths: dropped,
                                             caption: String::new(),
                                             original_hd: self.send_hd_original,
+                                            upload_batch_id: None,
                                         });
                                         self.show_toast("Đang tải lên và gửi nhanh…");
                                     }
@@ -10389,6 +10432,7 @@ impl ZaloGuiApp {
                                                 paths,
                                                 caption: cap,
                                                 original_hd: self.send_hd_original,
+                                                upload_batch_id: None,
                                             });
                                         }
                                     } else if (send_clicked || enter_pressed) && can_send {

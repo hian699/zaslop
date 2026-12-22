@@ -37,8 +37,8 @@ fn linux_fallback_icon_prefers_appdir_hicolor_then_root_png() {
     ));
     let hicolor = root.join("usr/share/icons/hicolor/256x256/apps");
     std::fs::create_dir_all(&hicolor).expect("hicolor dir");
-    let root_png = root.join("ctdozlite.png");
-    let hicolor_png = hicolor.join("ctdozlite.png");
+    let root_png = root.join("zaslop.png");
+    let hicolor_png = hicolor.join("zaslop.png");
     std::fs::write(&root_png, b"root").expect("root png");
     std::fs::write(&hicolor_png, b"hicolor").expect("hicolor png");
 

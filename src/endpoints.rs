@@ -23,6 +23,8 @@ pub const SERVICE_MAP_V3: &[(&str, &str)] = &[
     ("voice_call", VOICE_CALL),
     ("zwid", ZWID),
     ("sync_action", SYNC_ACTION),
+    ("chat_e2e", CHAT_E2EE),
+    ("group_e2e", GROUP_E2EE),
 ];
 
 /// Primary host for `/api/voicecall/*` signaling endpoints.
@@ -37,6 +39,12 @@ pub const ZWID: &str = "https://zwid.api.zalo.me";
 /// Fallback host for `/api/sync_action/media` (`cmd 16213`) when `zpw_service_map_v3.sync_action`
 /// is absent.
 pub const SYNC_ACTION: &str = "https://syncaction-wpa.chat.zalo.me";
+
+/// Fallback host for 1:1 E2EE message HTTP endpoints (`/api/e2ee/pc/message/*`).
+pub const CHAT_E2EE: &str = "https://tt-chat3-wpa.chat.zalo.me";
+
+/// Fallback host for group E2EE message HTTP endpoints (`/api/e2ee/pc/group/*`).
+pub const GROUP_E2EE: &str = "https://tt-group-wpa.chat.zalo.me";
 
 /// `zpw_ctrs_new[0]` — conversation control plane.
 pub const CONVERS_CTL: &str = "https://p5-ctl-chat.zaloapp.com";
@@ -64,6 +72,8 @@ pub const FRIEND_BOARD: &str = "https://friendboard-wpa.chat.zalo.me";
 
 /// Legacy board host (`apiBoardDomain`); kept as a fallback for `/api/board/pin`.
 pub const BOARD: &str = "https://board-wpa.chat.zalo.me";
+
+pub const ZINSTANT_MSG: &str = "https://zimsg.chat.zalo.me";
 
 /// Base URL for OpenStreetMap raster Slippy Map tiles (`/{z}/{x}/{y}.png`).
 pub const OSM_TILE_BASE: &str = "https://tile.openstreetmap.org";

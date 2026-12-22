@@ -1083,6 +1083,9 @@ pub struct PolledControlEvents {
     /// worker to fetch the authoritative `/api/social/profile/getmute` snapshot instead of
     /// applying stale replay events directly.
     pub mute_needs_resync: bool,
+    /// True when `label_convers` (`act == "update"`) control events were present, signalling the
+    /// worker to re-fetch `/api/convlabel/get`.
+    pub label_convers_needs_resync: bool,
 }
 
 /// Decode a single `lp_control` response payload into structured control events.
@@ -1100,6 +1103,7 @@ pub fn decode_polled_control_events(
     let (typing, seen) = crate::chat::extract_typing_and_seen_controls(data_node);
     let archived_chat = crate::chat::extract_archived_chat_controls(data_node);
     let archived_chat_status = crate::chat::extract_archived_chat_status_controls(data_node);
+    let label_convers_needs_resync = crate::chat::extract_label_convers_controls(data_node);
     if is_initial_cursor {
         let now_ms = now_sec.saturating_mul(1000);
         let fresh_invites: Vec<Value> = extract_voip_controls(data_node)
@@ -1135,6 +1139,7 @@ pub fn decode_polled_control_events(
             archived_chat_status: Vec::new(),
             archived_status_needs_resync: !archived_chat_status.is_empty(),
             mute_needs_resync: crate::chat::has_mute_control_items(data_node),
+            label_convers_needs_resync,
         };
     }
     let sync = crate::chat::extract_sync_control_events_v2(data_node);
@@ -1149,6 +1154,7 @@ pub fn decode_polled_control_events(
         archived_chat_status,
         archived_status_needs_resync: false,
         mute_needs_resync: false,
+        label_convers_needs_resync,
     }
 }
 

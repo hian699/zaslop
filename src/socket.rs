@@ -59,14 +59,42 @@ pub const CMD_PULL_MSG_GROUP: u16 = 511;
 pub const CMD_PULL_MSG_513: u16 = 513;
 pub const CMD_PULL_MSG_514: u16 = 514;
 pub const CMD_PULL_MSG_515: u16 = 515;
-pub const CMD_PULL_MSG_517: u16 = 517;
-pub const CMD_PULL_MSG_518: u16 = 518;
+pub const CMD_E2EE_SESSION_OFFLINE_PC: u16 = 516;
+pub const CMD_E2EE_SESSION_OFFLINE_WEB: u16 = 517;
+pub const CMD_E2EE_OFFLINE_ACK_1_1: u16 = 518;
+pub const CMD_E2EE_OFFLINE_ACK_GROUP: u16 = 519;
+pub const CMD_PULL_MSG_517: u16 = CMD_E2EE_SESSION_OFFLINE_WEB;
+pub const CMD_PULL_MSG_518: u16 = CMD_E2EE_OFFLINE_ACK_1_1;
+pub const CMD_PULL_MSG_713: u16 = 713;
+pub const CMD_PULL_MSG_715: u16 = 715;
 pub const CMD_HAS_MSG: u16 = 533;
 pub const CMD_PUSH_MISS_MSG: u16 = 534;
+pub const CMD_E2EE_PUSH_MISS: u16 = 535;
+pub const CMD_E2EE_SUBMIT_BUNDLE: u16 = 540;
+pub const CMD_E2EE_GET_BUNDLE: u16 = 541;
+pub const CMD_E2EE_SUBMIT_PREKEYS: u16 = 542;
+pub const CMD_E2EE_INIT_SESSION: u16 = 543;
+pub const CMD_E2EE_ACK_INIT_SESSION: u16 = 544;
+pub const CMD_E2EE_DONE_PROCESS_SESSION: u16 = 545;
+pub const CMD_E2EE_DELETE_KEY: u16 = 547;
+pub const CMD_E2EE_NOTIFY_DELETE_KEY: u16 = 548;
+pub const CMD_E2EE_REQUEST_PREKEYS: u16 = 549;
+pub const CMD_E2EE_RECEIVE_ONEONE: u16 = 551;
+pub const CMD_E2EE_RECEIVE_GROUP: u16 = 552;
+pub const CMD_E2EE_DELIVER_SEEN_1_1: u16 = 553;
+pub const CMD_E2EE_DELIVER_SEEN_GROUP: u16 = 554;
+pub const CMD_E2EE_DELETE_QUEUE_ACK_1_1: u16 = 557;
+pub const CMD_E2EE_DELETE_QUEUE_ACK_GROUP: u16 = 558;
+pub const CMD_E2EE_GET_LIST_USER: u16 = 563;
+pub const CMD_E2EE_GET_KEY_ID: u16 = 564;
 pub const CMD_GET_MSG: u16 = 570;
+pub const CMD_E2EE_DISABLE: u16 = 580;
+pub const CMD_E2EE_ENABLE: u16 = 581;
 pub const CMD_SYNC_REQUEST: u16 = 590;
 pub const CMD_SYNC_ACK_DELETE: u16 = 591;
 pub const CMD_SYNC_MOBILE_WAKE_UP: u16 = 592;
+
+pub const WS_E2EE_RPC_TIMEOUT_MS: u64 = 10_000;
 
 pub const WS_SYNC_REQUEST_TIMEOUT_MS: u64 = 10_000;
 pub const WS_SYNC_ACK_DELETE_TIMEOUT_MS: u64 = 3_000;
@@ -683,6 +711,69 @@ pub async fn send_sync_ack_delete_and_wait(
     ));
     res
 }
+
+/// True for Signal E2EE RPC commands that correlate replies via `reqId`.
+pub fn is_e2ee_rpc_cmd(cmd: u16) -> bool {
+    matches!(
+        cmd,
+        CMD_E2EE_SUBMIT_BUNDLE
+            | CMD_E2EE_GET_BUNDLE
+            | CMD_E2EE_SUBMIT_PREKEYS
+            | CMD_E2EE_INIT_SESSION
+            | CMD_E2EE_ACK_INIT_SESSION
+            | CMD_E2EE_DONE_PROCESS_SESSION
+            | CMD_E2EE_DELETE_KEY
+            | CMD_E2EE_NOTIFY_DELETE_KEY
+            | CMD_E2EE_REQUEST_PREKEYS
+            | CMD_E2EE_DELETE_QUEUE_ACK_1_1
+            | CMD_E2EE_DELETE_QUEUE_ACK_GROUP
+            | CMD_E2EE_GET_LIST_USER
+            | CMD_E2EE_GET_KEY_ID
+            | CMD_E2EE_DISABLE
+            | CMD_E2EE_ENABLE
+    )
+}
+
+/// Emit a Signal E2EE WebSocket RPC (`{ reqId, data }`) and await its correlated reply.
+pub async fn send_e2ee_request_and_wait(
+    cmd: u16,
+    sub_cmd: u8,
+    data: Value,
+    timeout_ms: u64,
+) -> std::result::Result<Value, WsSyncAckError> {
+    let req_id = next_sync_req_id(cmd);
+    let body = json!({
+        "reqId": req_id,
+        "data": data,
+    });
+    let Some((_conn_id, rx)) =
+        send_ws_frame_with_waiter(cmd, sub_cmd, 1, Some(&body), &req_id, true)
+    else {
+        return Err(WsSyncAckError::NotConnected);
+    };
+    let mut guard = AckWaiterGuard(Some(req_id));
+    match tokio::time::timeout(Duration::from_millis(timeout_ms), rx).await {
+        Ok(Ok(res)) => {
+            guard.0 = None;
+            res.map(|ack| ack.data)
+        }
+        Ok(Err(_)) => {
+            guard.0 = None;
+            Err(WsSyncAckError::SocketClosed)
+        }
+        Err(_) => Err(WsSyncAckError::Timeout { cmd, timeout_ms }),
+    }
+}
+
+/// Send a fire-and-forget Signal E2EE WebSocket RPC (`{ reqId, data }`).
+pub fn send_e2ee_request(cmd: u16, sub_cmd: u8, data: Value) -> bool {
+    let req_id = next_sync_req_id(cmd);
+    let body = json!({
+        "reqId": req_id,
+        "data": data,
+    });
+    send_ws_frame_authed(cmd, sub_cmd, 1, Some(&body))
+}
 const UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 \
                   (KHTML, like Gecko) ZaloPC/26.10.11 Chrome/122.0.0.0 Electron/29.0.0 Safari/537.36";
 
@@ -870,22 +961,55 @@ impl WsEvent {
         )
     }
 
-    /// `true` for real-time or offline chat message frames (`501`, `521`, `510`, `511`, `515`, `570`, …).
-    pub fn is_chat_ish(&self) -> bool {
+    /// `true` for plaintext live or offline chat message frames.
+    pub fn is_plain_chat_ish(&self) -> bool {
         matches!(
             self.cmd,
             CMD_PUSH_MSG_1_1
                 | CMD_PUSH_MSG_GROUP
                 | CMD_PULL_MSG_1_1
                 | CMD_PULL_MSG_GROUP
-                | CMD_PULL_MSG_513
-                | CMD_PULL_MSG_514
-                | CMD_PULL_MSG_515
-                | CMD_PULL_MSG_517
-                | CMD_PULL_MSG_518
                 | CMD_PUSH_MISS_MSG
                 | CMD_GET_MSG
         )
+    }
+
+    /// `true` for E2EE live or offline chat message frames (`551`, `552`, `535`, `513`, `713`, `514`, `515`, `715`).
+    pub fn is_e2ee_message_ish(&self) -> bool {
+        matches!(
+            self.cmd,
+            CMD_E2EE_RECEIVE_ONEONE
+                | CMD_E2EE_RECEIVE_GROUP
+                | CMD_E2EE_PUSH_MISS
+                | CMD_PULL_MSG_513
+                | CMD_PULL_MSG_713
+                | CMD_PULL_MSG_514
+                | CMD_PULL_MSG_515
+                | CMD_PULL_MSG_715
+        )
+    }
+
+    /// `true` for E2EE session/handshake/ACK control queues that must NOT be parsed as messages.
+    pub fn is_e2ee_session_ish(&self) -> bool {
+        matches!(
+            self.cmd,
+            CMD_E2EE_SESSION_OFFLINE_PC
+                | CMD_E2EE_SESSION_OFFLINE_WEB
+                | CMD_E2EE_OFFLINE_ACK_1_1
+                | CMD_E2EE_OFFLINE_ACK_GROUP
+                | CMD_E2EE_INIT_SESSION
+                | CMD_E2EE_ACK_INIT_SESSION
+                | CMD_E2EE_DONE_PROCESS_SESSION
+                | CMD_E2EE_NOTIFY_DELETE_KEY
+                | CMD_E2EE_REQUEST_PREKEYS
+                | CMD_E2EE_DISABLE
+                | CMD_E2EE_ENABLE
+        )
+    }
+
+    /// `true` for real-time or offline chat message frames (plain or E2EE).
+    pub fn is_chat_ish(&self) -> bool {
+        self.is_plain_chat_ish() || self.is_e2ee_message_ish()
     }
 }
 
@@ -948,7 +1072,48 @@ fn queues_from_auth(auth: &Value) -> Vec<(u16, u8)> {
     {
         out.push((CMD_CTRL_PULL_VOIP, 0));
     }
+    reorder_offline_queues(&mut out);
     out
+}
+
+/// Priority of offline E2EE queue pulls matching Zalo PC's `reorderQueueCmdToRequestPushOffline`.
+fn e2ee_queue_priority(cmd: u16) -> Option<u8> {
+    match cmd {
+        CMD_PULL_MSG_515 | CMD_PULL_MSG_715 | CMD_PULL_MSG_513 | CMD_PULL_MSG_713 => Some(0),
+        CMD_E2EE_SESSION_OFFLINE_WEB | CMD_E2EE_SESSION_OFFLINE_PC => Some(1),
+        CMD_PULL_MSG_514 => Some(2),
+        CMD_E2EE_OFFLINE_ACK_1_1 | CMD_E2EE_OFFLINE_ACK_GROUP => Some(3),
+        _ => None,
+    }
+}
+
+/// Sort non-E2EE queues first, followed by E2EE 1:1 msgs, sessions, group msgs, and ACKs.
+pub fn reorder_offline_queues(queues: &mut Vec<(u16, u8)>) {
+    let mut plain = Vec::with_capacity(queues.len());
+    let mut e2ee = Vec::new();
+    for pair in queues.drain(..) {
+        if e2ee_queue_priority(pair.0).is_some() {
+            e2ee.push(pair);
+        } else {
+            plain.push(pair);
+        }
+    }
+    e2ee.sort_by_key(|(cmd, _)| e2ee_queue_priority(*cmd).unwrap_or(u8::MAX));
+    queues.extend(plain);
+    queues.extend(e2ee);
+}
+
+/// Expose queue extraction and ordering for offline regression tests.
+pub fn queues_from_auth_for_test(auth: &Value) -> Vec<(u16, u8)> {
+    queues_from_auth(auth)
+}
+
+/// Check whether a WS pull response payload indicates more pages are available.
+pub fn payload_has_more(payload: &Value) -> bool {
+    let Some(more) = payload.pointer("/data/more") else {
+        return false;
+    };
+    more.as_i64() == Some(1) || more.as_bool() == Some(true)
 }
 
 /// Extract the latest queue cursor (`lastActionId`, `queueStatus.<q>.lastId`, or max `controls[].actionId`)
@@ -1294,7 +1459,7 @@ async fn run_once(
                         trace(format!("-> get_msg 570_0 {id}"));
                     }
                 }
-                if payload.pointer("/data/more").and_then(|v| v.as_i64()) == Some(1) {
+                if payload_has_more(&payload) {
                     let qkey = format!("{cmd}_{sub_cmd}");
                     let last_id = payload
                         .pointer("/data/lastActionId")
@@ -1320,6 +1485,8 @@ async fn run_once(
                 {
                     complete_sync_ack_from_payload(cmd, &payload);
                     crate::logger::log_sync(&format!("WS về cmd={cmd}: {}", payload.to_string().chars().take(400).collect::<String>()));
+                } else if is_e2ee_rpc_cmd(cmd) && complete_sync_ack_from_payload(cmd, &payload) {
+                    continue;
                 }
                 if tx.send(WsEvent { cmd, sub_cmd, version, payload }).is_err() {
                     return Ok("receiver dropped".into());

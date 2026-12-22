@@ -8,6 +8,14 @@ use eframe::egui;
 /// Upper bound on queued attachments, matching the official Zalo PC composer limit.
 pub const MAX_PENDING_ATTACHMENTS: usize = 50;
 
+pub struct UploadProgress {
+    pub file_name: String,
+    pub file_number: usize,
+    pub file_count: usize,
+    pub confirmed_bytes: u64,
+    pub total_bytes: u64,
+}
+
 /// Longest edge (px) of the decoded preview kept for each queued image.
 const THUMB_EDGE: u32 = 128;
 
@@ -309,6 +317,22 @@ pub fn pick_single_file() -> Option<PathBuf> {
     pick_native_files(false, false).into_iter().next()
 }
 
+/// Whether the clipboard currently holds a file list (Explorer / Finder / file managers).
+pub fn clipboard_has_file_list() -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        win::clipboard_has_file_list()
+    }
+    #[cfg(target_os = "macos")]
+    {
+        false
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    {
+        false
+    }
+}
+
 /// Copied files on the clipboard (Explorer / Finder / file managers), in clipboard order.
 pub fn read_clipboard_file_list() -> Vec<PathBuf> {
     #[cfg(target_os = "windows")]
@@ -361,29 +385,22 @@ pub fn read_clipboard_file_list() -> Vec<PathBuf> {
     }
 }
 
-/// Encode `raw_bytes` into PNG + 32-bit DIB and place the image on the OS clipboard.
-/// Blocking on clipboard IPC / helper processes: call from a background thread.
-pub(super) fn write_image_bytes_to_clipboard(raw_bytes: &[u8]) -> Result<(), String> {
+/// Place pre-encoded image data on the OS clipboard.
+pub(super) fn write_image_formats_to_clipboard(
+    png_bytes: &[u8],
+    _dib_bytes: &[u8],
+) -> Result<(), String> {
     #[cfg(target_os = "windows")]
     {
-        let (png_bytes, dib_bytes) =
-            crate::clipboard_dib::encode_image_bytes_for_clipboard(raw_bytes)
-                .map_err(|e| e.to_string())?;
-        win::write_clipboard_image(&png_bytes, &dib_bytes)
+        win::write_clipboard_image(std::ptr::null_mut(), png_bytes, _dib_bytes)
     }
     #[cfg(target_os = "macos")]
     {
-        let (png_bytes, _dib_bytes) =
-            crate::clipboard_dib::encode_image_bytes_for_clipboard(raw_bytes)
-                .map_err(|e| e.to_string())?;
-        write_macos_clipboard_png(&png_bytes)
+        write_macos_clipboard_png(png_bytes)
     }
     #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     {
-        let (png_bytes, _dib_bytes) =
-            crate::clipboard_dib::encode_image_bytes_for_clipboard(raw_bytes)
-                .map_err(|e| e.to_string())?;
-        write_linux_clipboard_png(&png_bytes)
+        write_linux_clipboard_png(png_bytes)
     }
 }
 
@@ -396,7 +413,7 @@ fn write_macos_clipboard_png(png_bytes: &[u8]) -> Result<(), String> {
         .unwrap_or(0);
     let seq = CLIP_COPY_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let tmp = std::env::temp_dir().join(format!(
-        "ctdozlite_clip_copy_{}_{now_ms}_{seq}.png",
+        "zaslop_clip_copy_{}_{now_ms}_{seq}.png",
         std::process::id()
     ));
     std::fs::write(&tmp, png_bytes)
@@ -485,13 +502,13 @@ fn write_linux_clipboard_png(png_bytes: &[u8]) -> Result<(), String> {
 
 /// Win32 open-file dialog; `multi` enables multi-select. Empty on cancel.
 #[cfg(target_os = "windows")]
-fn pick_native_files(images_only: bool, multi: bool) -> Vec<PathBuf> {
+pub(super) fn pick_native_files(images_only: bool, multi: bool) -> Vec<PathBuf> {
     win::open_file_dialog(images_only, multi)
 }
 
 /// Win32 folder browser; `None` on cancel.
 #[cfg(target_os = "windows")]
-fn pick_native_folder() -> Option<PathBuf> {
+pub(super) fn pick_native_folder() -> Option<PathBuf> {
     win::browse_for_folder("Chọn thư mục")
 }
 
@@ -845,13 +862,24 @@ pub(super) mod win {
 
     /// Open the Windows clipboard without sleeping on the UI thread.
     pub(in crate::gui) unsafe fn try_open_clipboard() -> bool {
+        try_open_clipboard_for(std::ptr::null_mut())
+    }
+
+    unsafe fn try_open_clipboard_for(owner: *mut c_void) -> bool {
         for _ in 0..32 {
-            if OpenClipboard(std::ptr::null_mut()) != 0 {
+            if OpenClipboard(owner) != 0 {
                 return true;
             }
             std::thread::yield_now();
         }
         false
+    }
+
+    /// Whether the clipboard advertises a `CF_HDROP` file list.
+    pub(super) fn clipboard_has_file_list() -> bool {
+        const CF_HDROP: u32 = 15;
+        // SAFETY: `IsClipboardFormatAvailable` only queries whether the format is present.
+        unsafe { IsClipboardFormatAvailable(CF_HDROP) != 0 }
     }
 
     /// Every path in the clipboard's `CF_HDROP` list, in order; empty when absent or locked.
@@ -910,7 +938,8 @@ pub(super) mod win {
     }
 
     /// Place both `CF_DIB` (`8`) and registered `"PNG"` formats onto the Windows clipboard.
-    pub(super) fn write_clipboard_image(
+    pub(in crate::gui) fn write_clipboard_image(
+        owner: *mut c_void,
         png_bytes: &[u8],
         dib_bytes: &[u8],
     ) -> Result<(), String> {
@@ -925,7 +954,7 @@ pub(super) mod win {
             if cf_png == 0 {
                 return Err("Không thể đăng ký định dạng clipboard PNG".to_string());
             }
-            if !try_open_clipboard() {
+            if !try_open_clipboard_for(owner) {
                 return Err("Không thể mở bộ nhớ tạm của Windows".to_string());
             }
             if EmptyClipboard() == 0 {

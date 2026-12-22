@@ -56,9 +56,9 @@ pub const MAP_HTTP_TIMEOUT_SECS: u64 = 10;
 
 /// OSM Tile Usage Policy compliant `User-Agent` header value.
 pub const MAP_USER_AGENT: &str = concat!(
-    "ctdozlite/",
+    "zaslop/",
     env!("CARGO_PKG_VERSION"),
-    " (+https://github.com/ctdoteam1110/ctdozlite)"
+    " (+https://github.com/hian699/zaslop)"
 );
 
 /// Structured geographic location attached to or extracted from a chat message.

@@ -8,6 +8,52 @@ use zalo_rust::gui::{
     toast_has_leading_icon, IMAGE_VIEWER_WHEEL_ZOOM_STEP,
 };
 
+#[tokio::test]
+async fn composer_sticker_suggestions_keep_server_order_and_all_packs() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::net::TcpListener;
+    use zalo_rust::chat::suggest_composer_stickers;
+    use zalo_rust::session::{LoginInfo, Session};
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut session = Session::new(false, false, false).unwrap();
+    session.domains.sticker = format!("http://{}", listener.local_addr().unwrap());
+    session.login = Some(LoginInfo::default());
+    session.secret_key = Some(vec![1; 16]);
+    let server = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let mut request = String::new();
+        BufReader::new(&mut stream).read_line(&mut request).unwrap();
+        let body = r#"{"error_code":0,"data":{"sugg_sticker":[
+            {"cate_id":50,"sticker_id":101,"type":8},
+            {"cate_id":13000,"sticker_id":102},
+            {"cate_id":50,"sticker_id":101},
+            {"cateId":"0","id":"17"}
+        ]}}"#;
+        write!(
+            stream,
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        )
+        .unwrap();
+        request
+    });
+
+    let items = suggest_composer_stickers(&session, " thank ").await.unwrap();
+    let request = server.join().unwrap();
+    assert!(request.starts_with("GET /api/message/sticker/suggest/stickers?"));
+    assert_eq!(
+        items
+            .iter()
+            .map(|item| (item.cate_id, item.sticker_id, item.sticker_type))
+            .collect::<Vec<_>>(),
+        vec![(50, 101, 8), (13000, 102, 7), (0, 17, 7)]
+    );
+}
+
 #[test]
 fn issue215_progress_fraction_is_safely_clamped_and_bars_do_not_animate_overlap() {
     assert_eq!(clamp_progress_fraction(f32::NAN), 0.0);
@@ -301,6 +347,23 @@ fn app_icon_and_unread_badge_rasterize_from_svg_while_png_remains_intact() {
     assert!(has_red_badge, "expected red unread badge in top-right quadrant");
 
     let png_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/assets/app_icon.png");
-    let png_meta = std::fs::metadata(&png_path).expect("src/assets/app_icon.png must remain on disk");
-    assert!(png_meta.len() > 0, "src/assets/app_icon.png must remain non-empty");
+    let png_bytes = std::fs::read(&png_path).expect("src/assets/app_icon.png must remain on disk");
+    let png_img = image::load_from_memory(&png_bytes).expect("app_icon.png must decode as PNG");
+    assert_eq!(png_img.width(), 256);
+    assert_eq!(png_img.height(), 256);
+
+    let ico_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/assets/app_icon.ico");
+    let ico_bytes = std::fs::read(&ico_path).expect("src/assets/app_icon.ico must remain on disk");
+    assert!(ico_bytes.len() >= 6 + 7 * 16);
+    assert_eq!(u16::from_le_bytes([ico_bytes[0], ico_bytes[1]]), 0);
+    assert_eq!(u16::from_le_bytes([ico_bytes[2], ico_bytes[3]]), 1);
+    let ico_count = u16::from_le_bytes([ico_bytes[4], ico_bytes[5]]);
+    assert_eq!(ico_count, 7);
+    let expected_sizes: [u32; 7] = [16, 24, 32, 48, 64, 128, 256];
+    for (idx, expected) in expected_sizes.iter().enumerate() {
+        let off = 6 + idx * 16;
+        let w = if ico_bytes[off] == 0 { 256 } else { u32::from(ico_bytes[off]) };
+        let h = if ico_bytes[off + 1] == 0 { 256 } else { u32::from(ico_bytes[off + 1]) };
+        assert_eq!((w, h), (*expected, *expected));
+    }
 }

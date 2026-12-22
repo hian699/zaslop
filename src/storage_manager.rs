@@ -135,7 +135,7 @@ pub fn ensure_writable_download_dir(configured: &str) -> Result<PathBuf, String>
     let pid = std::process::id();
     for _ in 0..16 {
         let seq = DOWNLOAD_PROBE_SEQ.fetch_add(1, Ordering::Relaxed);
-        let probe_path = dir.join(format!(".ctdozlite_dl_probe_{pid}_{seq}"));
+        let probe_path = dir.join(format!(".zaslop_dl_probe_{pid}_{seq}"));
         match std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -974,6 +974,45 @@ pub fn try_open_in_file_manager(path: &Path) -> Result<(), String> {
     let res = std::process::Command::new("xdg-open").arg(path).spawn();
     res.map(|_| ())
         .map_err(|e| format!("Không thể mở thư mục ({}): {e}", path.display()))
+}
+
+/// Reveal `path` in the system file manager when it exists as a file, or fall back to opening
+/// its parent directory.
+pub fn try_reveal_in_file_manager(path: &Path) -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        if path.is_file() {
+            if let Some(raw_select) = windows_explorer_select_arg(&path.to_string_lossy()) {
+                return std::process::Command::new("explorer")
+                    .raw_arg(raw_select)
+                    .spawn()
+                    .map(|_| ())
+                    .map_err(|e| {
+                        format!("Không thể mở thư mục chứa tệp ({}): {e}", path.display())
+                    });
+            }
+        }
+        try_open_in_file_manager(path.parent().unwrap_or(path))
+    }
+    #[cfg(target_os = "macos")]
+    {
+        if path.is_file() {
+            return std::process::Command::new("open")
+                .arg("-R")
+                .arg(path)
+                .spawn()
+                .map(|_| ())
+                .map_err(|e| {
+                    format!("Không thể mở thư mục chứa tệp ({}): {e}", path.display())
+                });
+        }
+        try_open_in_file_manager(path.parent().unwrap_or(path))
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    {
+        try_open_in_file_manager(path.parent().unwrap_or(path))
+    }
 }
 
 pub fn open_in_file_manager(path: &Path) {

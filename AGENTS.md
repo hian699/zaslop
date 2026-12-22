@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Native Rust Zalo client (`ctdozlite`). Commands: `python -B scripts/check_invariants.py` | `cargo build --locked` | `cargo build --release --locked --bin ctdozlite` | `cargo test --locked` | `cargo clippy --all-targets -- -D warnings`. Requires `CMAKE_POLICY_VERSION_MINIMUM=3.5` on CMake 4.x.
+Native Rust Zalo client (`Zaslop` / `zaslop`). Commands: `python -B scripts/check_invariants.py` | `cargo build --locked` | `cargo build --release --locked --bin zaslop` | `cargo test --locked` | `cargo clippy --all-targets -- -D warnings`. Requires `CMAKE_POLICY_VERSION_MINIMUM=3.5` on CMake 4.x.
 
 ## Irreducible Guardrails
 

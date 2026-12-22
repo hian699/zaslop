@@ -295,7 +295,7 @@ impl ThemePalette {
     }
 
     /// Export a sample `theme.json` containing both `dark` and `light` token maps (#7).
-    pub(super) fn export_template(path: &str) -> std::io::Result<()> {
+    pub(crate) fn export_template(path: &str) -> std::io::Result<()> {
         let d = Self::dark();
         let l = Self::light();
         let to_map = |p: &Self| {
@@ -331,7 +331,7 @@ impl ThemePalette {
             })
         };
         let doc = serde_json::json!({
-            "_comment": "ctdozlite custom theme file (#7). Edit hex colors (#RRGGBB) under dark/light and reload in Settings.",
+            "_comment": "Zaslop custom theme file (#7). Edit hex colors (#RRGGBB) under dark/light and reload in Settings.",
             "dark": to_map(&d),
             "light": to_map(&l),
         });

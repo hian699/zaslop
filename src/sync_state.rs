@@ -726,8 +726,11 @@ impl SyncV2SessionState {
         self.step = SyncSessionStep::Requested;
         if self.batch_timer.active_kind().is_none() {
             if self.options.connect_timeout_ms > 0 {
-                self.batch_timer
-                    .start_at(BatchWaitKind::Connect, self.options.connect_timeout_ms, now);
+                self.batch_timer.start_at(
+                    BatchWaitKind::Connect,
+                    self.options.connect_timeout_ms,
+                    now,
+                );
             } else {
                 self.batch_timer
                     .start_at(BatchWaitKind::Batch, self.options.batch_timeout_ms, now);
@@ -741,19 +744,24 @@ impl SyncV2SessionState {
         self.mark_requested_at(Instant::now());
     }
 
-    /// Arms the wakeup timer (`SYNC_WAKEUP_TIMEOUT_MS`) at `now` after sending `cmd 592`.
-    pub fn mark_wakeup_sent_at(&mut self, now: Instant) {
-        if self.step.is_terminal() {
-            return;
+    /// Claims one wakeup for the current phone idle period and starts its timeout.
+    /// Repeated idle events must not send another request or extend the deadline.
+    pub fn try_start_mobile_wakeup_at(&mut self, now: Instant) -> bool {
+        if self.step.is_terminal()
+            || !self.mobile_idle
+            || self.batch_timer.active_kind() == Some(BatchWaitKind::Wakeup)
+        {
+            return false;
         }
         self.batch_timer
             .arm_at(BatchWaitKind::Wakeup, self.options.wakeup_timeout_ms, now);
         self.broadcast_snapshot();
+        true
     }
 
-    /// Arms the wakeup timer using the current monotonic clock.
-    pub fn mark_wakeup_sent(&mut self) {
-        self.mark_wakeup_sent_at(Instant::now());
+    /// Claims one wakeup using the current monotonic clock.
+    pub(crate) fn try_start_mobile_wakeup(&mut self) -> bool {
+        self.try_start_mobile_wakeup_at(Instant::now())
     }
 
     /// Stores the decrypted [`Sync2SessionRecord`], refreshes activity at `now`, and wakes awaiting `batchType == 1` tasks.
@@ -1019,6 +1027,9 @@ impl SyncV2SessionState {
                 if sync_id != &self.sync_id {
                     return false;
                 }
+                if self.mobile_idle {
+                    return true;
+                }
                 self.mobile_idle = true;
                 if !self.batch_timer.pause_at(now) {
                     self.batch_timer.clear();
@@ -1098,7 +1109,10 @@ impl SyncV2SessionState {
                 if sync_id != &self.sync_id {
                     return false;
                 }
-                if !matches!(*batch_type, BATCH_TYPE_METADATA_EMBEDDED | BATCH_TYPE_MESSAGE) {
+                if !matches!(
+                    *batch_type,
+                    BATCH_TYPE_METADATA_EMBEDDED | BATCH_TYPE_MESSAGE
+                ) {
                     return true;
                 }
                 self.mobile_idle = false;
@@ -1137,7 +1151,10 @@ impl SyncV2SessionState {
                     return true;
                 }
                 self.responsed_batch_ids.insert(batch_idx);
-                if matches!(*batch_type, BATCH_TYPE_METADATA_EMBEDDED | BATCH_TYPE_MESSAGE) {
+                if matches!(
+                    *batch_type,
+                    BATCH_TYPE_METADATA_EMBEDDED | BATCH_TYPE_MESSAGE
+                ) {
                     self.accepted_data_batches = self.accepted_data_batches.saturating_add(1);
                 }
                 self.last_activity_at = Some(now);

@@ -263,6 +263,7 @@ fn resolve_ffmpeg_exe_with(
 pub fn resolve_ffmpeg_exe() -> Option<std::path::PathBuf> {
     let env_overrides = [
         std::env::var_os("FFMPEG_PATH"),
+        std::env::var_os("ZASLOP_FFMPEG"),
         std::env::var_os("CTDOZLITE_FFMPEG"),
     ];
     let current_exe = std::env::current_exe().ok();

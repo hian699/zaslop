@@ -12,7 +12,7 @@
 use anyhow::Context;
 use anyhow::Result;
 
-pub const SERVICE: &str = "ctdozlite";
+pub const SERVICE: &str = "zaslop";
 pub const ACCOUNT: &str = "llm-api-key";
 
 /// Where the effective key came from (value never logged).
@@ -32,6 +32,11 @@ pub fn resolve_key_for(settings_key: &str, env_name: Option<&str>) -> (String, K
             if !k.trim().is_empty() {
                 return (k, KeySource::Env);
             }
+        }
+    }
+    if let Ok(k) = std::env::var("ZASLOP_API_KEY") {
+        if !k.trim().is_empty() {
+            return (k, KeySource::Env);
         }
     }
     if let Ok(k) = std::env::var("CTDOZ_API_KEY") {
@@ -58,7 +63,7 @@ pub fn resolve_key(settings_key: &str) -> (String, KeySource) {
 pub fn describe_source(s: KeySource) -> &'static str {
     match s {
         KeySource::Env => "env",
-        KeySource::Keychain => "OS keychain (ctdozlite/llm-api-key)",
+        KeySource::Keychain => "OS keychain (zaslop/llm-api-key)",
         KeySource::Settings => "app_settings.json (khuyên dời sang keychain)",
         KeySource::None => "chưa có",
     }
@@ -105,17 +110,17 @@ pub fn keychain_clear() -> Result<()> {
 
 #[cfg(not(target_os = "macos"))]
 pub fn keychain_get() -> Result<String> {
-    anyhow::bail!("keychain chỉ hỗ trợ macOS (dùng env CTDOZ_API_KEY)")
+    anyhow::bail!("keychain chỉ hỗ trợ macOS (dùng env ZASLOP_API_KEY)")
 }
 
 #[cfg(not(target_os = "macos"))]
 pub fn keychain_set(_key: &str) -> Result<()> {
-    anyhow::bail!("keychain chỉ hỗ trợ macOS (dùng env CTDOZ_API_KEY)")
+    anyhow::bail!("keychain chỉ hỗ trợ macOS (dùng env ZASLOP_API_KEY)")
 }
 
 #[cfg(not(target_os = "macos"))]
 pub fn keychain_clear() -> Result<()> {
-    anyhow::bail!("keychain chỉ hỗ trợ macOS (dùng env CTDOZ_API_KEY)")
+    anyhow::bail!("keychain chỉ hỗ trợ macOS (dùng env ZASLOP_API_KEY)")
 }
 
 pub fn mask(key: &str) -> String {

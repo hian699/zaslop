@@ -50,7 +50,7 @@ impl TrayHandle {
 pub fn spawn(ctx: egui::Context) -> Option<TrayHandle> {
     let (tx, mut rx) = mpsc::unbounded_channel::<usize>();
     std::thread::Builder::new()
-        .name("ctdozlite-tray".into())
+        .name("zaslop-tray".into())
         .spawn(move || {
             let Ok(rt) = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
@@ -115,11 +115,11 @@ impl AppTray {
 
 impl ksni::Tray for AppTray {
     fn id(&self) -> String {
-        "ctdozlite".into()
+        "zaslop".into()
     }
 
     fn title(&self) -> String {
-        "ctdozlite".into()
+        "Zaslop".into()
     }
 
     fn category(&self) -> ksni::Category {
@@ -141,7 +141,7 @@ impl ksni::Tray for AppTray {
             "Không có tin nhắn mới".into()
         };
         ksni::ToolTip {
-            title: "ctdozlite".into(),
+            title: "Zaslop".into(),
             description,
             ..Default::default()
         }
@@ -167,7 +167,7 @@ impl ksni::Tray for AppTray {
             .into(),
             ksni::MenuItem::Separator,
             StandardItem {
-                label: "Mở ctdozlite".into(),
+                label: "Mở Zaslop".into(),
                 activate: Box::new(|t: &mut Self| t.show_window()),
                 ..Default::default()
             }

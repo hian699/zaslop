@@ -14,18 +14,44 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 static SHOW_REQUESTED: AtomicBool = AtomicBool::new(false);
+#[cfg(windows)]
+static SHOW_WAKE: std::sync::Mutex<Option<Box<dyn Fn() + Send + Sync>>> =
+    std::sync::Mutex::new(None);
 
 /// Consume any pending show request recorded for the GUI thread.
 pub fn take_show_request() -> bool {
     SHOW_REQUESTED.swap(false, Ordering::AcqRel)
 }
 
+/// Register a callback invoked when a window activation request arrives on Windows.
+#[cfg(windows)]
+pub fn set_show_wake(wake: Option<Box<dyn Fn() + Send + Sync>>) {
+    let mut guard = match SHOW_WAKE.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    *guard = wake;
+}
+
+/// Queue activation for the Windows UI thread.
+#[cfg(windows)]
+pub fn request_show() {
+    SHOW_REQUESTED.store(true, Ordering::Release);
+    let guard = match SHOW_WAKE.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    if let Some(wake) = guard.as_ref() {
+        wake();
+    }
+}
+
 /// File whose `flock` (Unix) or unshared open (Windows) marks the running GUI. The kernel
 /// releases it when the holder exits or crashes, so a file left behind never blocks the next
 /// launch.
-pub const LOCK_FILE: &str = "ctdozlite.lock";
+pub const LOCK_FILE: &str = "zaslop.lock";
 /// Unix socket the running GUI listens on for "show your window" requests.
-pub const SOCKET_FILE: &str = "ctdozlite.sock";
+pub const SOCKET_FILE: &str = "zaslop.sock";
 /// Request a second launch sends to the running GUI. Unix only: Windows uses the show event.
 #[cfg(unix)]
 const SHOW_REQUEST: &[u8] = b"show\n";
@@ -220,13 +246,13 @@ fn create_show_event(dir: &Path) -> usize {
     }
 }
 
-/// `Local\ctdozlite-show-<hash>` as a nul-terminated UTF-16 buffer. The hash covers the
+/// `Local\zaslop-show-<hash>` as a nul-terminated UTF-16 buffer. The hash covers the
 /// canonical folder path, so every launch of the same data folder computes the same name.
 #[cfg(windows)]
 fn show_event_name(dir: &Path) -> Vec<u16> {
     let canonical = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
     format!(
-        "Local\\ctdozlite-show-{:016x}",
+        "Local\\zaslop-show-{:016x}",
         fnv1a(canonical.to_string_lossy().as_bytes())
     )
     .encode_utf16()
@@ -292,7 +318,7 @@ impl InstanceGuard {
         #[cfg(unix)]
         if let Some(listener) = self.listener.take() {
             let spawned = std::thread::Builder::new()
-                .name("ctdozlite-instance".into())
+                .name("zaslop-instance".into())
                 .spawn(move || serve(listener, on_show));
             if let Err(err) = spawned {
                 crate::logger::log_error("single_instance::spawn_show_listener", &err.to_string());
@@ -302,7 +328,7 @@ impl InstanceGuard {
         if self.show_event != 0 {
             let event = std::mem::take(&mut self.show_event);
             let spawned = std::thread::Builder::new()
-                .name("ctdozlite-instance".into())
+                .name("zaslop-instance".into())
                 .spawn(move || serve_events(event, on_show));
             if let Err(err) = spawned {
                 crate::logger::log_error("single_instance::spawn_show_listener", &err.to_string());
@@ -365,7 +391,7 @@ fn serve(listener: std::os::unix::net::UnixListener, on_show: impl Fn()) {
 pub fn show_window(ctx: &eframe::egui::Context) {
     #[cfg(windows)]
     {
-        SHOW_REQUESTED.store(true, Ordering::Release);
+        request_show();
         ctx.request_repaint();
     }
     #[cfg(target_os = "linux")]

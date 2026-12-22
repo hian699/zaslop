@@ -128,6 +128,12 @@ pub struct Domains {
     /// `zpw_service_map_v3.sync_action[0]` — `/api/sync_action/media` (`cmd 16213`).
     #[serde(default = "default_sync_action")]
     pub sync_action: String,
+    /// `zpw_service_map_v3.chat_e2e[0]` — `/api/e2ee/pc/message/*`.
+    #[serde(default = "default_chat_e2e")]
+    pub chat_e2e: String,
+    /// `zpw_service_map_v3.group_e2e[0]` — `/api/e2ee/pc/group/*`.
+    #[serde(default = "default_group_e2e")]
+    pub group_e2e: String,
     /// `zpw_ws[...]` — control websocket endpoints (`wss://wsN-msg.chat.zalo.me`).
     ///
     /// [O] The server hands back full `wss://` URLs in the login config; the client never
@@ -187,6 +193,18 @@ fn default_sync_action() -> String {
         .into()
 }
 
+fn default_chat_e2e() -> String {
+    crate::endpoints::service("chat_e2e")
+        .unwrap_or(crate::endpoints::CHAT_E2EE)
+        .into()
+}
+
+fn default_group_e2e() -> String {
+    crate::endpoints::service("group_e2e")
+        .unwrap_or(crate::endpoints::GROUP_E2EE)
+        .into()
+}
+
 /// [O] `re-notes/02_chat_data.md`: `zpw_ws` = `wss://ws{1..8}-msg.chat.zalo.me`.
 fn default_ws() -> Vec<String> {
     (1..=8)
@@ -217,6 +235,8 @@ impl Default for Domains {
             label: default_label(),
             zwid: default_zwid(),
             sync_action: default_sync_action(),
+            chat_e2e: default_chat_e2e(),
+            group_e2e: default_group_e2e(),
             ws: default_ws(),
             service_map_candidates: std::collections::BTreeMap::new(),
             saved_candidates: std::collections::BTreeMap::new(),
@@ -331,6 +351,12 @@ impl Domains {
         if !crate::endpoints::is_trusted_zalo_cookie_host(&self.sync_action) {
             self.sync_action = default_sync_action();
         }
+        if !crate::endpoints::is_trusted_zalo_cookie_host(&self.chat_e2e) {
+            self.chat_e2e = default_chat_e2e();
+        }
+        if !crate::endpoints::is_trusted_zalo_cookie_host(&self.group_e2e) {
+            self.group_e2e = default_group_e2e();
+        }
     }
 
     /// Apply `zpw_service_map_v3` **without** overriding verified primary slots,
@@ -349,11 +375,13 @@ impl Domains {
             ("label", &mut self.label),
             ("zwid", &mut self.zwid),
             ("sync_action", &mut self.sync_action),
+            ("chat_e2e", &mut self.chat_e2e),
+            ("group_e2e", &mut self.group_e2e),
         ] {
             let mut urls = map.get(key).map(all_urls).unwrap_or_default();
             if key == "label" {
                 urls.retain(|u| is_valid_label_host(u));
-            } else if matches!(key, "zwid" | "sync_action") {
+            } else if matches!(key, "zwid" | "sync_action" | "chat_e2e" | "group_e2e") {
                 urls.retain(|u| crate::endpoints::is_trusted_zalo_cookie_host(u));
             }
             if !urls.is_empty() {
@@ -365,7 +393,7 @@ impl Domains {
             let verified = crate::endpoints::service(key).is_some();
             if !verified
                 || slot.is_empty()
-                || key == "sync_action"
+                || matches!(key, "sync_action" | "chat_e2e" | "group_e2e")
                 || (key == "label" && !is_valid_label_host(slot))
                 || (key == "zwid" && !crate::endpoints::is_trusted_zalo_cookie_host(slot))
             {
@@ -382,6 +410,17 @@ impl Domains {
         if !poll_urls.is_empty() {
             self.service_map_candidates
                 .insert("group_poll".into(), poll_urls);
+        }
+        let alias_urls = map.get("alias").map(all_urls).unwrap_or_default();
+        if !alias_urls.is_empty() {
+            self.service_map_candidates
+                .insert("alias".into(), alias_urls);
+        }
+        for extra in ["quick_message", "zinstant_msg", "group_board", "friend_board"] {
+            let urls = map.get(extra).map(all_urls).unwrap_or_default();
+            if !urls.is_empty() {
+                self.service_map_candidates.insert(extra.into(), urls);
+            }
         }
     }
 
@@ -400,6 +439,8 @@ impl Domains {
             "label" => &self.label,
             "zwid" => &self.zwid,
             "sync_action" => &self.sync_action,
+            "chat_e2e" => &self.chat_e2e,
+            "group_e2e" => &self.group_e2e,
             "auth" => &self.auth,
             "wpa_chat" => &self.wpa_chat,
             _ => "",
@@ -450,6 +491,15 @@ impl Domains {
         if canonical == "group_poll" {
             push_unique_host(&mut list, &self.group);
         }
+        if canonical == "zinstant_msg" && list.is_empty() {
+            push_unique_host(&mut list, crate::endpoints::ZINSTANT_MSG);
+        }
+        if canonical == "group_board" && list.is_empty() {
+            push_unique_host(&mut list, crate::endpoints::GROUP_BOARD);
+        }
+        if canonical == "friend_board" && list.is_empty() {
+            push_unique_host(&mut list, crate::endpoints::FRIEND_BOARD);
+        }
         if canonical == "auth" {
             push_unique_host(&mut list, crate::endpoints::AUTH);
             push_unique_host(&mut list, &self.wpa_chat);
@@ -459,7 +509,7 @@ impl Domains {
             push_unique_host(&mut list, &self.profile);
             list.retain(|u| crate::endpoints::is_trusted_zalo_cookie_host(u));
         }
-        if canonical == "sync_action" {
+        if matches!(canonical, "sync_action" | "chat_e2e" | "group_e2e") {
             list.retain(|u| crate::endpoints::is_trusted_zalo_cookie_host(u));
         }
         if canonical == "wpa_chat" {
@@ -488,7 +538,7 @@ impl Domains {
         if canonical == "label" && !is_valid_label_host(trimmed) {
             return;
         }
-        if matches!(canonical, "zwid" | "sync_action")
+        if matches!(canonical, "zwid" | "sync_action" | "chat_e2e" | "group_e2e")
             && !crate::endpoints::is_trusted_zalo_cookie_host(trimmed)
         {
             return;
@@ -851,6 +901,7 @@ impl Session {
     pub fn new(verbose: bool, dump: bool, dump_raw: bool) -> Result<Self> {
         let jar = Arc::new(Jar::default());
         let env_proxy = std::env::var("ZALO_PROXY")
+            .or_else(|_| std::env::var("ZASLOP_PROXY"))
             .or_else(|_| std::env::var("CTDOZLITE_PROXY"))
             .ok()
             .and_then(|v| normalize_proxy_url(&v).ok().flatten());
@@ -1024,7 +1075,12 @@ impl Session {
                 self.jar.add_cookie_str(&cookie, &url);
             }
         }
-        for host in [&self.domains.zwid, &self.domains.sync_action] {
+        for host in [
+            &self.domains.zwid,
+            &self.domains.sync_action,
+            &self.domains.chat_e2e,
+            &self.domains.group_e2e,
+        ] {
             if crate::endpoints::is_trusted_zalo_cookie_host(host) {
                 if let Ok(url) = reqwest::Url::parse(host) {
                     let cookie = format!("zpw_sek={v}; Path=/; Secure");

@@ -128,6 +128,11 @@ pub struct ReactionVersion {
     pub ledger_initialized: bool,
     pub snapshot_baseline: bool,
 }
+/// Returns `true` when `uid` identifies the currently logged-in user (either `"0"` or `user_uin`).
+pub fn is_own_reactor_id(uid: &str, user_uin: &str) -> bool {
+    uid == "0" || (!user_uin.is_empty() && uid == user_uin)
+}
+
 fn known_id(id: &str) -> bool {
     !id.is_empty() && id != "0"
 }
@@ -1009,6 +1014,45 @@ impl ReactionInbox {
     ) -> bool {
         self.record(events);
         self.apply_to(messages)
+    }
+
+    /// Number of own reaction events (`r_type >= -1`) recorded in the inbox for `msg`.
+    pub fn own_event_count(&self, msg: &crate::chat::ChatMessage, user_uin: &str) -> usize {
+        message_keys(msg)
+            .into_iter()
+            .filter_map(|key| self.events.get(&key))
+            .flat_map(|events| events.values())
+            .filter(|ev| ev.r_type >= -1 && is_own_reactor_id(&ev.sender_id, user_uin))
+            .count()
+    }
+
+    /// Latest normalized millisecond timestamp among all events recorded in the inbox for `msg`.
+    pub fn latest_event_ts_ms(&self, msg: &crate::chat::ChatMessage) -> i64 {
+        message_keys(msg)
+            .into_iter()
+            .filter_map(|key| self.events.get(&key))
+            .flat_map(|events| events.values())
+            .map(|ev| crate::clock::normalize_ts_ms(ev.ts))
+            .max()
+            .unwrap_or(0)
+    }
+
+    /// Most recent own reaction type recorded in the inbox for `msg`.
+    ///
+    /// Returns `None` if no own events exist, `Some(None)` if the latest own event cleared
+    /// reactions (`r_type == -1`), or `Some(Some(r_type))` for the latest reaction added.
+    pub fn latest_own_reaction_type(
+        &self,
+        msg: &crate::chat::ChatMessage,
+        user_uin: &str,
+    ) -> Option<Option<i32>> {
+        let latest = message_keys(msg)
+            .into_iter()
+            .filter_map(|key| self.events.get(&key))
+            .flat_map(|events| events.values())
+            .filter(|ev| ev.r_type >= -1 && is_own_reactor_id(&ev.sender_id, user_uin))
+            .max_by(|a, b| event_order(a, b))?;
+        Some((latest.r_type >= 0).then_some(latest.r_type))
     }
 }
 
