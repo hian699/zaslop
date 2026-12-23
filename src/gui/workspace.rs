@@ -9899,38 +9899,6 @@ impl ZaloGuiApp {
                                     }
                                 }
 
-                                let (cam_rect, cam_resp) = ui.allocate_exact_size(
-                                    Vec2::new(30.0, 28.0),
-                                    Sense::click(),
-                                );
-                                if cam_resp.hovered() {
-                                    ui.painter().rect_filled(
-                                        cam_rect,
-                                        Rounding::same(6.0),
-                                        pal.bg_hover,
-                                    );
-                                }
-                                draw_icon_camera(
-                                    ui.painter(),
-                                    cam_rect.center(),
-                                    17.0,
-                                    if cam_resp.hovered() {
-                                        pal.primary_hover
-                                    } else {
-                                        pal.text_secondary
-                                    },
-                                );
-                                if cam_resp
-                                    .on_hover_cursor(CursorIcon::PointingHand)
-                                    .on_hover_text("Chụp ảnh màn hình (Alt+A hoặc click)")
-                                    .clicked()
-                                {
-                                    if let Some(tx) = WORKER_TX.get() {
-                                        let _ = tx.send(WorkerCmd::TriggerScreenshot);
-                                        self.show_toast("Đang bật chế độ chụp màn hình… Kéo chuột để chọn vùng cần chụp");
-                                    }
-                                }
-
                                 let (tb_div, _) = ui.allocate_exact_size(
                                     Vec2::new(9.0, 28.0),
                                     Sense::hover(),

@@ -935,7 +935,6 @@ pub mod lucide {
     pub const PHONE_OFF: &str = "\u{e138}";
     pub const VIDEO: &str = "\u{e1a5}";
     pub const VIDEO_OFF: &str = "\u{e1a6}";
-    pub const CAMERA: &str = "\u{e064}";
     pub const IMAGE: &str = "\u{e0f6}";
     pub const PAPERCLIP: &str = "\u{e12d}";
     pub const CHECK: &str = "\u{e06c}";
@@ -1035,10 +1034,6 @@ pub(super) fn draw_icon_video(painter: &egui::Painter, center: Pos2, size: f32, 
 
 pub(super) fn draw_icon_image(painter: &egui::Painter, center: Pos2, size: f32, color: Color32) {
     draw_lucide_icon(painter, center, lucide::IMAGE, size, color);
-}
-
-pub(super) fn draw_icon_camera(painter: &egui::Painter, center: Pos2, size: f32, color: Color32) {
-    draw_lucide_icon(painter, center, lucide::CAMERA, size, color);
 }
 
 pub(super) fn draw_icon_mic(painter: &egui::Painter, center: Pos2, size: f32, color: Color32) {

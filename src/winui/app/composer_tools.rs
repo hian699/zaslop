@@ -314,7 +314,6 @@ pub(in crate::winui) enum Action {
     StartVoiceRecord,
     StopSendVoiceRecord,
     CancelVoiceRecord,
-    TriggerScreenshot,
     AttachFolder,
     ToggleSendHd,
     DismissLinkPreview,
@@ -1119,10 +1118,6 @@ impl WinUiApp {
                     rec.cancel();
                 }
             }
-            Action::TriggerScreenshot => {
-                self.composer_tools.open = None;
-                let _ = Self::send_worker(WorkerCmd::TriggerScreenshot);
-            }
             Action::AttachFolder => {
                 self.composer_tools.open = None;
                 let _ = Self::send_worker(WorkerCmd::PickAttachments {
@@ -1482,13 +1477,6 @@ impl WinUiApp {
                 },
                 context,
             ),
-            zalo_neutral_button("Chụp", palette)
-                .height(34.0)
-                .padding(Thickness::new(8.0, 0.0, 8.0, 0.0))
-                .vertical_alignment(VerticalAlignment::Center)
-                .automation_name("Chụp màn hình")
-                .on_click(context.message(Message::ComposerTool(Action::TriggerScreenshot)))
-                .tooltip("Chụp màn hình (Alt+A / Ctrl+Shift+A)"),
             btn(
                 ZaloIcon::More,
                 open == Some(Popover::MoreMenu),
