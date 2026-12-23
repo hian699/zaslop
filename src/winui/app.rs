@@ -153,6 +153,13 @@ pub(super) enum WorkerEvent {
         threads: Vec<Thread>,
         live: bool,
     },
+    HistoryThreadsLoaded {
+        account: String,
+        epoch: u64,
+        threads: Vec<Thread>,
+        user_initiated: bool,
+        window_edge_ts: Option<i64>,
+    },
     LocalHistoryLoaded {
         request: LocalHistoryRequest,
         thread: Option<Thread>,
@@ -351,10 +358,12 @@ pub(super) enum WorkerEvent {
     },
     HistoryLoadFinished {
         thread_id: String,
+        account_uin: String,
         completed: bool,
     },
     HistoryReachedStart {
         thread_id: String,
+        account_uin: String,
     },
     ProxyUpdated(Result<Option<String>, String>),
     AccountSwitched {
@@ -860,6 +869,8 @@ pub(super) struct WinUiApp {
     pub(super) label_filter_popup_revision: u64,
     pub(super) search_query: String,
     pub(super) hydrating: HashSet<String>,
+    pub(super) hydrated_threads: HashSet<String>,
+    pub(super) loading_older: HashSet<String>,
     pub(super) fetching_group_members: HashSet<String>,
     pub(super) history_start_reached: HashSet<String>,
     pub(super) message_window: usize,
@@ -1508,9 +1519,12 @@ impl WinUiApp {
             is_group,
             have,
             user_initiated,
-        }) && !user_initiated
-        {
-            self.hydrating.insert(tid.to_string());
+        }) {
+            if user_initiated {
+                self.loading_older.insert(tid.to_string());
+            } else {
+                self.hydrating.insert(tid.to_string());
+            }
         }
     }
 
@@ -1657,10 +1671,16 @@ impl WinUiApp {
                 (
                     thread.is_group,
                     thread.presentation.members.is_empty(),
-                    thread.messages.len() <= 1,
+                    thread.messages.len(),
                 )
             });
-        let (is_group, needs_members, needs_remote) = thread_info.unwrap_or((false, false, true));
+        let (is_group, needs_members, msg_len) = thread_info.unwrap_or((false, false, 0));
+        let needs_remote = crate::history_sync::should_auto_hydrate_thread(
+            true,
+            msg_len,
+            self.hydrated_threads.contains(&tid),
+            self.history_start_reached.contains(&tid),
+        );
         if is_group && needs_members && !self.fetching_group_members.contains(&tid) {
             self.fetching_group_members.insert(tid.clone());
             if !Self::send_worker(WorkerCmd::FetchGroupMembers {
@@ -2746,6 +2766,7 @@ fn event_affects_sidebar(event: &WorkerEvent, avatar_keys: &HashSet<String>) -> 
     match event {
         WorkerEvent::LoginSuccess { .. }
         | WorkerEvent::ThreadsUpdated { .. }
+        | WorkerEvent::HistoryThreadsLoaded { .. }
         | WorkerEvent::LocalHistoryLoaded { .. }
         | WorkerEvent::MessageSent { .. }
         | WorkerEvent::QuoteSent { .. }
@@ -3041,12 +3062,14 @@ fn convert_event(event: GuiEvent) -> Option<WorkerEvent> {
             threads,
             account_uin,
             epoch,
-            ..
-        } => Some(W::ThreadsUpdated {
+            user_initiated,
+            window_edge_ts,
+        } => Some(W::HistoryThreadsLoaded {
             account: account_uin,
             epoch,
             threads,
-            live: false,
+            user_initiated,
+            window_edge_ts,
         }),
         GuiEvent::LocalHistoryLoaded { request, thread } => {
             Some(W::LocalHistoryLoaded { request, thread })
@@ -3354,15 +3377,20 @@ fn convert_event(event: GuiEvent) -> Option<WorkerEvent> {
         }),
         GuiEvent::HistoryLoadFinished {
             thread_id,
+            account_uin,
             completed,
-            ..
         } => Some(W::HistoryLoadFinished {
             thread_id,
+            account_uin,
             completed,
         }),
-        GuiEvent::HistoryReachedStart { thread_id, .. } => {
-            Some(W::HistoryReachedStart { thread_id })
-        }
+        GuiEvent::HistoryReachedStart {
+            thread_id,
+            account_uin,
+        } => Some(W::HistoryReachedStart {
+            thread_id,
+            account_uin,
+        }),
         GuiEvent::ProxyUpdated(result) => Some(W::ProxyUpdated(result)),
         GuiEvent::AccountSwitched {
             uin,
@@ -4048,6 +4076,8 @@ impl Component for WinUiApp {
             label_filter_popup_revision: 0,
             search_query: String::new(),
             hydrating: HashSet::new(),
+            hydrated_threads: HashSet::new(),
+            loading_older: HashSet::new(),
             fetching_group_members: HashSet::new(),
             history_start_reached: HashSet::new(),
             message_window: 80,
@@ -5190,12 +5220,24 @@ impl WinUiApp {
                 let Some(tid) = self.selected_thread_id.clone() else {
                     return;
                 };
-                if self.history_start_reached.contains(&tid) {
+                let total_messages = self
+                    .threads
+                    .iter()
+                    .find(|t| t.id == tid)
+                    .map_or(0, |t| t.messages.len());
+                let step = crate::winui::plan_load_older_step(
+                    total_messages,
+                    self.message_window,
+                    self.history_start_reached.contains(&tid),
+                );
+                if step.already_at_start {
                     self.set_banner(BannerKind::Info, "Đã tải hết lịch sử hội thoại.");
                     return;
                 }
-                self.message_window = self.message_window.saturating_add(80).min(400);
-                self.request_group_history(&tid, true);
+                self.message_window = step.next_window;
+                if step.fetch_remote {
+                    self.request_group_history(&tid, true);
+                }
                 self.schedule_assets();
             }
             Message::ThemeSelected(Some(index)) => {

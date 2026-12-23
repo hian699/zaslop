@@ -162,7 +162,7 @@ fn default_lp_control() -> String {
 }
 
 fn default_cloud_msg() -> String {
-    "https://tt-group-cm.api.zaloapp.com".into()
+    crate::endpoints::GROUP_CLOUD_MESSAGE.into()
 }
 
 fn default_voice_call() -> String {
@@ -480,8 +480,8 @@ impl Domains {
             push_unique_host(&mut list, saved);
         }
         if canonical == "group_cloud_message" {
-            push_unique_host(&mut list, "https://tt-group-cm.chat.zalo.me");
-            push_unique_host(&mut list, "https://tt-group-cm.api.zaloapp.com");
+            push_unique_host(&mut list, crate::endpoints::GROUP_CLOUD_MESSAGE);
+            push_unique_host(&mut list, crate::endpoints::GROUP_CLOUD_MESSAGE_FALLBACK);
         }
         if canonical == "friend" {
             push_unique_host(&mut list, &self.profile);
@@ -1092,6 +1092,14 @@ impl Session {
             if let Ok(url) = reqwest::Url::parse(host) {
                 let cookie = format!("zpw_sek={v}; Path=/; Secure");
                 self.jar.add_cookie_str(&cookie, &url);
+            }
+        }
+        for host in self.domains.candidates("group_cloud_message") {
+            if crate::endpoints::is_trusted_zalo_cookie_host(&host) {
+                if let Ok(url) = reqwest::Url::parse(&host) {
+                    let cookie = format!("zpw_sek={v}; Path=/; Secure");
+                    self.jar.add_cookie_str(&cookie, &url);
+                }
             }
         }
     }

@@ -288,6 +288,83 @@ impl WinUiApp {
                     }
                 }
             }
+            WorkerEvent::HistoryThreadsLoaded {
+                account,
+                epoch,
+                mut threads,
+                user_initiated,
+                window_edge_ts,
+            } => {
+                if !self.is_logged_in
+                    || self.user_uin.is_empty()
+                    || account != self.user_uin
+                    || epoch != self.active_account_epoch
+                    || epoch != crate::account_manager::account_epoch()
+                {
+                    return;
+                }
+                let selected_before_len = self.selected_thread_id.as_deref().and_then(|tid| {
+                    self.threads
+                        .iter()
+                        .find(|t| t.id == tid)
+                        .map(|t| t.messages.len())
+                });
+                crate::chat::deduplicate_threads(&mut threads, None);
+                for mut thread in threads {
+                    if thread.id.is_empty() || thread.id == "0" {
+                        continue;
+                    }
+                    if let Some(deletions) = self.synced_deletions.get(&thread.id) {
+                        crate::chat::apply_message_deletions(&mut thread, deletions);
+                    }
+                    if let Some(existing) = self.threads.iter_mut().find(|t| t.id == thread.id) {
+                        merge_thread_into(existing, thread, false);
+                        if let Some(edge) = window_edge_ts {
+                            crate::history_sync::trim_below_window(&mut existing.messages, edge);
+                        }
+                        if let Some(topics) = self.board_pins.get(&existing.id) {
+                            crate::chat::apply_board_topics(&mut existing.messages, topics);
+                        }
+                    } else {
+                        if let Some(topics) = self.board_pins.get(&thread.id) {
+                            crate::chat::apply_board_topics(&mut thread.messages, topics);
+                        }
+                        self.threads.push(thread);
+                    }
+                }
+                self.apply_thread_settings();
+                crate::gui::winui_bridge::publish_known_threads(
+                    &self.user_uin,
+                    self.active_account_epoch,
+                    &self.threads,
+                );
+                crate::gui::winui_bridge::publish_vanish_threads(
+                    &self.user_uin,
+                    self.active_account_epoch,
+                    &self.threads,
+                );
+                self.ensure_selection();
+                if user_initiated {
+                    if let (Some(before_len), Some(tid)) =
+                        (selected_before_len, self.selected_thread_id.as_deref())
+                    {
+                        let after_len = self
+                            .threads
+                            .iter()
+                            .find(|t| t.id == tid)
+                            .map_or(before_len, |t| t.messages.len());
+                        if after_len > before_len {
+                            self.message_window = self.message_window.max(
+                                before_len
+                                    .saturating_add(crate::winui::WINUI_MESSAGE_WINDOW_STEP),
+                            );
+                        }
+                    }
+                }
+                self.check_pending_jump_after_history();
+                self.schedule_assets();
+                self.mark_sidebar_dirty();
+            }
             WorkerEvent::LocalHistoryLoaded { request, thread } => {
                 let tid = self.selected_thread_id.clone().unwrap_or_default();
                 let current = request.is_current(
@@ -595,6 +672,9 @@ impl WinUiApp {
                 errors,
                 manual,
             } => {
+                if threads > 0 || manual {
+                    self.hydrated_threads.clear();
+                }
                 self.status_msg = format!("Đã làm mới: {threads} hội thoại, {messages} tin nhắn");
                 if errors.is_empty() {
                     self.connection_warning = None;
@@ -1055,14 +1135,26 @@ impl WinUiApp {
             }
             WorkerEvent::HistoryLoadFinished {
                 thread_id,
+                account_uin,
                 completed,
             } => {
+                if !account_uin.is_empty() && account_uin != self.user_uin {
+                    return;
+                }
                 self.hydrating.remove(&thread_id);
+                self.loading_older.remove(&thread_id);
                 if completed {
+                    self.hydrated_threads.insert(thread_id);
                     self.schedule_assets();
                 }
             }
-            WorkerEvent::HistoryReachedStart { thread_id } => {
+            WorkerEvent::HistoryReachedStart {
+                thread_id,
+                account_uin,
+            } => {
+                if !account_uin.is_empty() && account_uin != self.user_uin {
+                    return;
+                }
                 self.history_start_reached.insert(thread_id);
             }
             WorkerEvent::ProxyUpdated(result) => match result {
@@ -1353,7 +1445,16 @@ impl WinUiApp {
             }
             WorkerEvent::HistoryStatusUpdate { text, account_uin } => {
                 if account_uin.is_empty() || account_uin == self.user_uin {
-                    self.status_msg = text;
+                    self.status_msg = text.clone();
+                    if self.is_logged_in && !self.app_locked {
+                        if text.starts_with("⚠️") {
+                            self.set_banner(BannerKind::Warning, text);
+                        } else if text.starts_with("ℹ️")
+                            || text.starts_with("⏳ Vẫn còn tin nhắn cũ hơn")
+                        {
+                            self.set_banner(BannerKind::Info, text);
+                        }
+                    }
                 }
             }
             WorkerEvent::VoicePlaybackFallback { msg_id: _, notice } => {
@@ -2092,6 +2193,8 @@ impl WinUiApp {
         self.attachment_uploads.clear();
         self.drafts.clear();
         self.hydrating.clear();
+        self.hydrated_threads.clear();
+        self.loading_older.clear();
         self.fetching_group_members.clear();
         self.history_start_reached.clear();
         self.typing.clear();

@@ -284,6 +284,8 @@ impl WinUiApp {
         if added > 0 || phone_added > 0 || cloud_added > 0 || !threads.is_empty() {
             self.history_start_reached.clear();
             self.hydrating.clear();
+            self.hydrated_threads.clear();
+            self.loading_older.clear();
         }
         if !threads.is_empty() {
             for mut incoming in threads {
@@ -361,6 +363,8 @@ impl WinUiApp {
         if added > 0 {
             self.history_start_reached.clear();
             self.hydrating.clear();
+            self.hydrated_threads.clear();
+            self.loading_older.clear();
         }
         let mut msg = if !cancelled && added == 0 && errors.is_empty() {
             let total_have: usize = self
@@ -469,6 +473,8 @@ impl WinUiApp {
                 }
                 self.local_history_request = None;
                 self.hydrating.clear();
+                self.hydrated_threads.clear();
+                self.loading_older.clear();
                 self.history_start_reached.clear();
                 self.apply_thread_settings();
                 self.ensure_selection();

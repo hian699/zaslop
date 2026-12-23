@@ -33,6 +33,12 @@ pub const VOICE_CALL: &str = "https://voicecall-wpa.chat.zalo.me";
 /// Fallback host for `/api/voicecall/*` when [`VOICE_CALL`] encounters transient transport failures.
 pub const VOICE_CALL_FALLBACK: &str = "https://voicecall-wpa.zaloapp.com";
 
+/// Primary web-flavour host for group/cloud message history (`/api/cm/getrecentv2`, `/api/cm/getoldv2`).
+pub const GROUP_CLOUD_MESSAGE: &str = "https://tt-group-cm.chat.zalo.me";
+
+/// Fallback host for group/cloud message history when [`GROUP_CLOUD_MESSAGE`] fails over.
+pub const GROUP_CLOUD_MESSAGE_FALLBACK: &str = "https://tt-group-cm.api.zaloapp.com";
+
 /// Host for `/api/znoise` (`cmd 12390`) ID resolution during Sync V2.
 pub const ZWID: &str = "https://zwid.api.zalo.me";
 

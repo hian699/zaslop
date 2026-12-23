@@ -2855,3 +2855,54 @@ pub fn format_typing_indicator_label(
     };
     format!("{name} đang soạn tin")
 }
+
+/// Number of messages added per WinUI older-history pagination step.
+pub const WINUI_MESSAGE_WINDOW_STEP: usize = 80;
+
+/// Return `true` when the WinUI transcript still has older messages in memory or on the server.
+pub fn can_load_older_messages(
+    total_messages: usize,
+    message_window: usize,
+    history_start_reached: bool,
+) -> bool {
+    total_messages > 0
+        && (total_messages > message_window.max(WINUI_MESSAGE_WINDOW_STEP)
+            || !history_start_reached)
+}
+
+/// Next action for a WinUI "load older messages" click.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LoadOlderStep {
+    pub next_window: usize,
+    pub fetch_remote: bool,
+    pub already_at_start: bool,
+}
+
+/// Plan whether a WinUI older-message click should widen the in-memory render window first
+/// or fetch deeper history from SQLite/cloud.
+pub fn plan_load_older_step(
+    total_messages: usize,
+    message_window: usize,
+    history_start_reached: bool,
+) -> LoadOlderStep {
+    let cur = message_window.max(WINUI_MESSAGE_WINDOW_STEP);
+    if total_messages > cur {
+        LoadOlderStep {
+            next_window: cur.saturating_add(WINUI_MESSAGE_WINDOW_STEP),
+            fetch_remote: false,
+            already_at_start: false,
+        }
+    } else if history_start_reached {
+        LoadOlderStep {
+            next_window: cur,
+            fetch_remote: false,
+            already_at_start: true,
+        }
+    } else {
+        LoadOlderStep {
+            next_window: cur.saturating_add(WINUI_MESSAGE_WINDOW_STEP),
+            fetch_remote: true,
+            already_at_start: false,
+        }
+    }
+}

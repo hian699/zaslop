@@ -9738,6 +9738,21 @@ impl PollState {
     }
 }
 
+/// Normalize a decrypted cloud history payload and surface any nested non-zero `error_code`.
+pub fn finalize_cloud_messages_response(mut dec: Value) -> Result<Value> {
+    if let Some(d_str) = dec.get("data").and_then(Value::as_str) {
+        let trimmed = d_str.trim();
+        if (trimmed.starts_with('{') && trimmed.ends_with('}'))
+            || (trimmed.starts_with('[') && trimmed.ends_with(']'))
+        {
+            if let Ok(parsed_data) = serde_json::from_str::<Value>(trimmed) {
+                dec["data"] = parsed_data;
+            }
+        }
+    }
+    Session::check_api_error(dec)
+}
+
 /// Fetch cloud message history (`getCM` in `sync-v2-sub-worker.b7bec208c4c8f73e09f8.js:14595433`, cmd `12506` / `12507`).
 ///
 /// [O] Observed in module `1EWQ` (`sync-v2-sub-worker.js:1545933`):
@@ -9787,29 +9802,12 @@ pub async fn get_cloud_messages(
     } else {
         "/api/cm/getrecentv2"
     };
-    let host = if s.domains.cloud_msg.is_empty() {
-        "https://tt-group-cm.api.zaloapp.com"
-    } else {
-        &s.domains.cloud_msg
-    };
-    let url = format!(
-        "{}{ep}?{}&params={params}&nretry=0",
-        host.trim_end_matches('/'),
-        s.common_params()
-    );
-    let resp = s.get(&url).await?;
-    let mut dec = s.maybe_decrypt(resp, s.session_key_bytes()).await;
-    if let Some(d_str) = dec.get("data").and_then(Value::as_str) {
-        let trimmed = d_str.trim();
-        if (trimmed.starts_with('{') && trimmed.ends_with('}'))
-            || (trimmed.starts_with('[') && trimmed.ends_with(']'))
-        {
-            if let Ok(parsed_data) = serde_json::from_str::<Value>(trimmed) {
-                dec["data"] = parsed_data;
-            }
-        }
-    }
-    Ok(dec)
+    let path_and_query = format!("{ep}?{}&params={params}&nretry=0", s.common_params());
+    let resp = s
+        .get_endpoint("group_cloud_message", &path_and_query)
+        .await?;
+    let dec = s.maybe_decrypt(resp, s.session_key_bytes()).await;
+    finalize_cloud_messages_response(dec)
 }
 
 /// Extract `(has_more, is_old, last_msg_id)` from a `/api/cm/getrecentv2` or `/api/cm/getoldv2` response.
@@ -13146,7 +13144,7 @@ pub(crate) fn merge_group_history_with_deletions(
                 }
             }
         }
-        if let Some(m) = parse_chat_message(it) {
+        if let Some(m) = parse_chat_message_for_account(it, self_uin) {
             if let Some(row) = identities.find(&thread.messages, &m) {
                 let existing = &mut thread.messages[row];
                 identities.remove(existing, row);

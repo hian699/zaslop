@@ -555,13 +555,14 @@ pub fn is_server_msg_id(id: &str) -> bool {
     !id.is_empty() && id != "0" && id.bytes().all(|b| b.is_ascii_digit())
 }
 
-/// Scan `messages` (assumed sorted oldest-first) for the oldest valid numeric server message ID.
+/// Scan `messages` (assumed sorted oldest-first) for the oldest valid numeric server message ID,
+/// preferring timed messages (`ts > 0`) over untimed stubs (`ts <= 0`).
 pub fn oldest_server_msg_id(messages: &[chat::ChatMessage]) -> Option<String> {
     messages
         .iter()
-        .map(|m| m.id.as_str())
-        .find(|id| is_server_msg_id(id))
-        .map(str::to_string)
+        .find(|m| m.ts > 0 && is_server_msg_id(&m.id))
+        .or_else(|| messages.iter().find(|m| is_server_msg_id(&m.id)))
+        .map(|m| m.id.clone())
 }
 
 /// Next pagination step after merging one cloud history page (`/api/cm/getrecentv2` or `getoldv2`).
@@ -606,6 +607,7 @@ pub fn next_cloud_page_action(
             next_cursor: nc,
             next_is_old,
         },
+        None if !is_old && next_is_old => CloudPageAction::SwitchToOldStorage,
         None => CloudPageAction::Stalled,
     }
 }

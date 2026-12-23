@@ -742,11 +742,12 @@ impl WinUiApp {
             )
         };
         let col3_action = if is_group {
-            let entries = thread_action_entries(
-                is_pinned,
-                is_muted,
-                !self.history_start_reached.contains(&tid),
+            let can_load_older = crate::winui::can_load_older_messages(
+                thread.messages.len(),
+                self.message_window,
+                self.history_start_reached.contains(&tid),
             );
+            let entries = thread_action_entries(is_pinned, is_muted, can_load_older);
             let menu_tid = tid.clone();
             let menu = native_menu(
                 &entries,

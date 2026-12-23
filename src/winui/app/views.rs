@@ -3305,11 +3305,12 @@ impl WinUiApp {
 
         let is_pinned = thread.presentation.pinned || self.settings.pinned_threads.contains(&tid);
         let is_muted = thread.presentation.muted || thread.unread.muted;
-        let more_entries = thread_action_entries(
-            is_pinned,
-            is_muted,
-            !self.history_start_reached.contains(&tid),
+        let can_load_older = crate::winui::can_load_older_messages(
+            thread.messages.len(),
+            self.message_window,
+            self.history_start_reached.contains(&tid),
         );
+        let more_entries = thread_action_entries(is_pinned, is_muted, can_load_older);
         let more_tid = tid.clone();
         let more_menu = native_menu(
             &more_entries,
@@ -3445,7 +3446,8 @@ impl WinUiApp {
 
         let mut transcript_rows: Vec<(String, Border)> = Vec::new();
         let mut elevated_row_idx: Option<usize> = None;
-        if !thread.messages.is_empty() && !self.history_start_reached.contains(&tid) {
+        if can_load_older {
+            let is_loading_older = self.loading_older.contains(&tid);
             transcript_rows.push((
                 "load-older".to_owned(),
                 Border::new()
@@ -3456,11 +3458,20 @@ impl WinUiApp {
                             .style(ButtonStyle::Subtle)
                             .resource_overrides(zalo_subtle_resources(palette))
                             .padding(Thickness::new(12.0, 4.0, 12.0, 4.0))
+                            .is_enabled(!is_loading_older)
                             .on_click(context.message(Message::LoadOlder))
                             .content(label(
-                                "Tải tin nhắn cũ hơn",
+                                if is_loading_older {
+                                    "Đang tải tin nhắn cũ hơn…"
+                                } else {
+                                    "Tải tin nhắn cũ hơn"
+                                },
                                 11.5,
-                                Brush::Solid(palette.link),
+                                Brush::Solid(if is_loading_older {
+                                    palette.text_secondary
+                                } else {
+                                    palette.link
+                                }),
                                 FontWeight::MEDIUM,
                             )),
                     ),

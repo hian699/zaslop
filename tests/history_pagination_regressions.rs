@@ -367,3 +367,162 @@ fn trim_below_window_keeps_untimed_rows_and_reads_seconds_as_milliseconds() {
     let ids: Vec<_> = messages.iter().map(|m| m.id.as_str()).collect();
     assert_eq!(ids, ["pending", "legacy", row(20).id.as_str()]);
 }
+
+#[test]
+fn finalize_cloud_messages_response_parses_string_data_and_checks_inner_errors() {
+    let ok_str = serde_json::json!({
+        "error_code": 0,
+        "data": r#"{"hasMore":1,"isOld":0,"msgs":[]}"#
+    });
+    let parsed = zalo_rust::chat::finalize_cloud_messages_response(ok_str).unwrap();
+    assert_eq!(parsed["data"]["hasMore"], 1);
+    assert_eq!(
+        zalo_rust::chat::parse_cloud_page_meta(&parsed),
+        (true, false, None)
+    );
+
+    let stop_retry = serde_json::json!({
+        "error_code": -69,
+        "error_message": "stop retry"
+    });
+    let err_stop = zalo_rust::chat::finalize_cloud_messages_response(stop_retry).unwrap_err();
+    assert!(zalo_rust::chat::is_cloud_stop_retry(&err_stop));
+
+    for code in [114_i64, 600_i64] {
+        let transient = serde_json::json!({
+            "error_code": code,
+            "error_message": "temporary error"
+        });
+        let err = zalo_rust::chat::finalize_cloud_messages_response(transient).unwrap_err();
+        assert!(!zalo_rust::chat::is_cloud_stop_retry(&err));
+        let se = err
+            .downcast_ref::<zalo_rust::session::SessionError>()
+            .expect("expected SessionError");
+        assert_eq!(se.code, code);
+    }
+}
+
+#[test]
+fn cloud_message_candidates_and_cookie_seeding_cover_failover_host() {
+    let mut s = zalo_rust::session::Session::new(false, false, false).unwrap();
+    assert_eq!(
+        s.domains.cloud_msg,
+        zalo_rust::endpoints::GROUP_CLOUD_MESSAGE
+    );
+    s.domains.cloud_msg = zalo_rust::endpoints::GROUP_CLOUD_MESSAGE_FALLBACK.into();
+    let candidates = s.domains.candidates("group_cloud_message");
+    assert!(candidates
+        .iter()
+        .any(|h| h == zalo_rust::endpoints::GROUP_CLOUD_MESSAGE));
+    assert!(candidates
+        .iter()
+        .any(|h| h == zalo_rust::endpoints::GROUP_CLOUD_MESSAGE_FALLBACK));
+
+    s.seed_zpw_sek_cookies("dummy_test_sek");
+    let primary_url = reqwest::Url::parse(zalo_rust::endpoints::GROUP_CLOUD_MESSAGE).unwrap();
+    let fallback_url =
+        reqwest::Url::parse(zalo_rust::endpoints::GROUP_CLOUD_MESSAGE_FALLBACK).unwrap();
+    let primary_cookie = reqwest::cookie::CookieStore::cookies(&*s.jar, &primary_url);
+    let fallback_cookie = reqwest::cookie::CookieStore::cookies(&*s.jar, &fallback_url);
+    assert!(primary_cookie
+        .and_then(|v| v.to_str().ok().map(str::to_string))
+        .is_some_and(|c| c.contains("zpw_sek=dummy_test_sek")));
+    assert!(fallback_cookie
+        .and_then(|v| v.to_str().ok().map(str::to_string))
+        .is_some_and(|c| c.contains("zpw_sek=dummy_test_sek")));
+}
+
+#[test]
+fn next_cloud_page_action_switches_to_old_storage_when_cursor_stalls_even_with_new_rows() {
+    assert_eq!(
+        next_cloud_page_action("500100", false, 20, 45, true, true, Some("500100".into())),
+        CloudPageAction::SwitchToOldStorage
+    );
+    assert_eq!(
+        next_cloud_page_action("500100", false, 20, 45, true, true, None),
+        CloudPageAction::SwitchToOldStorage
+    );
+    assert_eq!(
+        next_cloud_page_action("500100", true, 20, 45, true, true, Some("500100".into())),
+        CloudPageAction::Stalled
+    );
+}
+
+#[test]
+fn oldest_server_msg_id_prefers_timed_messages_over_untimed_stubs() {
+    let msgs = vec![
+        ChatMessage {
+            id: "100".into(),
+            ts: 0,
+            ..Default::default()
+        },
+        ChatMessage {
+            id: "out_1700000001".into(),
+            ts: 1_000,
+            ..Default::default()
+        },
+        ChatMessage {
+            id: "500100".into(),
+            ts: 2_000,
+            ..Default::default()
+        },
+        ChatMessage {
+            id: "500200".into(),
+            ts: 3_000,
+            ..Default::default()
+        },
+    ];
+    assert_eq!(oldest_server_msg_id(&msgs).as_deref(), Some("500100"));
+
+    let only_untimed = vec![ChatMessage {
+        id: "100".into(),
+        ts: 0,
+        ..Default::default()
+    }];
+    assert_eq!(oldest_server_msg_id(&only_untimed).as_deref(), Some("100"));
+}
+
+#[cfg(target_os = "windows")]
+#[test]
+fn winui_load_older_windowing_steps_past_400_without_premature_lockout() {
+    use zalo_rust::winui::{
+        can_load_older_messages, plan_load_older_step, LoadOlderStep, WINUI_MESSAGE_WINDOW_STEP,
+    };
+
+    assert_eq!(WINUI_MESSAGE_WINDOW_STEP, 80);
+    assert!(!can_load_older_messages(0, 80, false));
+    assert!(can_load_older_messages(480, 80, true));
+    assert_eq!(
+        plan_load_older_step(480, 80, false),
+        LoadOlderStep {
+            next_window: 160,
+            fetch_remote: false,
+            already_at_start: false,
+        }
+    );
+    assert_eq!(
+        plan_load_older_step(480, 400, true),
+        LoadOlderStep {
+            next_window: 480,
+            fetch_remote: false,
+            already_at_start: false,
+        }
+    );
+    assert_eq!(
+        plan_load_older_step(480, 480, false),
+        LoadOlderStep {
+            next_window: 560,
+            fetch_remote: true,
+            already_at_start: false,
+        }
+    );
+    assert!(!can_load_older_messages(480, 480, true));
+    assert_eq!(
+        plan_load_older_step(480, 480, true),
+        LoadOlderStep {
+            next_window: 480,
+            fetch_remote: false,
+            already_at_start: true,
+        }
+    );
+}
