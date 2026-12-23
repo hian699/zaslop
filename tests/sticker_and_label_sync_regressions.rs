@@ -179,7 +179,6 @@ fn label_convers_control_event_triggers_resync_flag() {
 fn sticker_messages_disallow_reactions_while_text_and_gifs_remain_reactable() {
     use zalo_rust::chat::{is_sticker_like_message, ChatMessage};
     use zalo_rust::message_model::MessageKind;
-    use zalo_rust::winui::winui_message_can_react;
 
     let base_msg = || ChatMessage {
         id: "8543437613506".to_string(),
@@ -194,30 +193,37 @@ fn sticker_messages_disallow_reactions_while_text_and_gifs_remain_reactable() {
     normal_sticker.sticker_id = Some(18009);
     normal_sticker.sticker_cate_id = Some(10130);
     assert!(is_sticker_like_message(&normal_sticker));
-    assert!(!winui_message_can_react(&normal_sticker));
 
     let mut kind_sticker = base_msg();
     kind_sticker.kind = MessageKind::Sticker;
     assert!(is_sticker_like_message(&kind_sticker));
-    assert!(!winui_message_can_react(&kind_sticker));
-
-    let mut ami_sticker = base_msg();
-    ami_sticker.link_thumb = Some("https://cdn.example/ami_fat_cat_01.png".to_string());
-    assert!(!winui_message_can_react(&ami_sticker));
 
     let mut text_placeholder_sticker = base_msg();
     text_placeholder_sticker.text = "[Nhãn dán]".to_string();
     assert!(is_sticker_like_message(&text_placeholder_sticker));
-    assert!(!winui_message_can_react(&text_placeholder_sticker));
 
     let mut text_msg = base_msg();
     text_msg.text = "Xin chào".to_string();
     assert!(!is_sticker_like_message(&text_msg));
-    assert!(winui_message_can_react(&text_msg));
 
     let mut gif_msg = base_msg();
     gif_msg.kind = MessageKind::Gif;
     gif_msg.sticker_id = Some(18009);
     assert!(!is_sticker_like_message(&gif_msg));
-    assert!(winui_message_can_react(&gif_msg));
+
+    #[cfg(target_os = "windows")]
+    {
+        use zalo_rust::winui::winui_message_can_react;
+
+        assert!(!winui_message_can_react(&normal_sticker));
+        assert!(!winui_message_can_react(&kind_sticker));
+
+        let mut ami_sticker = base_msg();
+        ami_sticker.link_thumb = Some("https://cdn.example/ami_fat_cat_01.png".to_string());
+        assert!(!winui_message_can_react(&ami_sticker));
+
+        assert!(!winui_message_can_react(&text_placeholder_sticker));
+        assert!(winui_message_can_react(&text_msg));
+        assert!(winui_message_can_react(&gif_msg));
+    }
 }
