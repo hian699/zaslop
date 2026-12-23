@@ -610,8 +610,16 @@ pub(super) fn render_sidebar_row(
         label(
             &row.time_text,
             12.5,
-            palette.secondary(),
-            FontWeight::NORMAL,
+            if has_unread {
+                palette.primary()
+            } else {
+                palette.secondary()
+            },
+            if has_unread {
+                FontWeight::SEMI_BOLD
+            } else {
+                FontWeight::NORMAL
+            },
         )
         .vertical_alignment(VerticalAlignment::Center)
         .into(),
@@ -657,8 +665,18 @@ pub(super) fn render_sidebar_row(
     }
     let text_col = preview_cols.len() as i32;
     preview_cols.push(GridLength::STAR);
+    let preview_text_brush = if row.is_typing {
+        Brush::Solid(palette.link)
+    } else {
+        preview_brush
+    };
+    let preview_text_weight = if row.is_typing {
+        FontWeight::MEDIUM
+    } else {
+        preview_weight
+    };
     preview_children.push(
-        label(&row.preview, 14.0, preview_brush, preview_weight)
+        label(&row.preview, 14.0, preview_text_brush, preview_text_weight)
             .grid_column(text_col)
             .text_trimming(TextTrimming::CharacterEllipsis)
             .max_lines(1)
@@ -3149,11 +3167,17 @@ impl WinUiApp {
                 || thread.name.trim().eq_ignore_ascii_case("zalo oa"));
         let avatar_key = WinUiApp::thread_avatar_key(thread);
         let display_name = self.thread_display_name(thread);
-        let typing_now = self.settings.show_typing_indicator
-            && self
-                .typing
-                .get(&tid)
-                .is_some_and(|(_, until)| *until > Instant::now());
+        let typing_uid = self
+            .settings
+            .show_typing_indicator
+            .then(|| {
+                self.typing
+                    .get(&tid)
+                    .filter(|(_, until)| *until > Instant::now())
+                    .map(|(uid, _)| uid.as_str())
+            })
+            .flatten();
+        let typing_now = typing_uid.is_some();
         let subtitle: Option<String> = if typing_now {
             Some("Đang nhập…".to_string())
         } else if is_cloud {
@@ -3462,6 +3486,11 @@ impl WinUiApp {
         let mut seen_day_keys: HashSet<String> = HashSet::new();
         let visible_msgs = &thread.messages[skip..];
         let visible_refs: Vec<&ChatMessage> = visible_msgs.iter().collect();
+        let active_jump = self
+            .pending_jump_scroll
+            .as_ref()
+            .filter(|p| p.thread_id == thread.id);
+        let mut jump_target_row_idx: Option<usize> = None;
         let is_album_photo = |m: &ChatMessage| {
             !m.text.trim().starts_with("[Đã thu hồi]")
                 && crate::gui::winui_bridge::sticker_target(m).is_none()
@@ -3536,20 +3565,39 @@ impl WinUiApp {
                 } else {
                     HorizontalAlignment::Left
                 };
-                transcript_rows.push((
-                    format!("album-{key}"),
-                    Border::new()
-                        .horizontal_alignment(align)
-                        .margin(Thickness::new(0.0, 4.0, 0.0, 2.0))
-                        .padding(Thickness::uniform(4.0))
-                        .corner_radius(8.0)
-                        .background(if msg.is_outgoing {
-                            palette.bubble_out
-                        } else {
-                            palette.bubble_in
-                        })
-                        .content(album_grid),
-                ));
+                let album_highlighted = self.rich.highlighted_message.as_ref().is_some_and(
+                    |(ht, hm, _)| {
+                        ht == &thread.id
+                            && slice.iter().any(|m| {
+                                crate::message_navigation::message_matches_reference(m, hm)
+                            })
+                    },
+                );
+                let row_idx = transcript_rows.len();
+                if active_jump.is_some_and(|p| {
+                    slice.iter().any(|m| {
+                        crate::message_navigation::message_matches_reference(m, &p.message_id)
+                    })
+                }) {
+                    jump_target_row_idx = Some(row_idx);
+                }
+                let mut album_border = Border::new()
+                    .horizontal_alignment(align)
+                    .margin(Thickness::new(0.0, 4.0, 0.0, 2.0))
+                    .padding(Thickness::uniform(4.0))
+                    .corner_radius(8.0)
+                    .background(if msg.is_outgoing {
+                        palette.bubble_out
+                    } else {
+                        palette.bubble_in
+                    })
+                    .content(album_grid);
+                if album_highlighted {
+                    album_border = album_border
+                        .border_brush(palette.link)
+                        .border_thickness(1.5);
+                }
+                transcript_rows.push((format!("album-{key}"), album_border));
                 offset += run_len;
                 continue;
             }
@@ -3616,13 +3664,22 @@ impl WinUiApp {
                 .rich
                 .highlighted_message
                 .as_ref()
-                .is_some_and(|(ht, hm)| ht == &thread.id && hm == &msg.id)
+                .is_some_and(|(ht, hm, _)| {
+                    ht == &thread.id && crate::message_navigation::message_matches_reference(msg, hm)
+                })
             {
                 row = row
                     .background(Brush::Solid(palette.accent_tonal_bg))
+                    .border_brush(palette.link)
+                    .border_thickness(1.5)
                     .corner_radius(8.0);
             }
             let row_idx = transcript_rows.len();
+            if active_jump.is_some_and(|p| {
+                crate::message_navigation::message_matches_reference(msg, &p.message_id)
+            }) {
+                jump_target_row_idx = Some(row_idx);
+            }
             if self
                 .elevated_transcript_row
                 .as_ref()
@@ -3645,10 +3702,32 @@ impl WinUiApp {
             ));
         }
         let row_count = transcript_rows.len();
+        self.jump_rendered_row_idx.set(
+            active_jump.and_then(|p| jump_target_row_idx.map(|idx| (p.seq, idx))),
+        );
         let paint_order = crate::winui::transcript_paint_order(row_count, elevated_row_idx);
         let mut slots: Vec<Option<(String, Border)>> =
             transcript_rows.into_iter().map(Some).collect();
-        let mut message_children: Vec<KeyedView> = Vec::with_capacity(row_count);
+        let mut message_children: Vec<KeyedView> = Vec::with_capacity(row_count + 2);
+        if let (Some(pending), Some(target_row_idx)) = (active_jump, jump_target_row_idx) {
+            if target_row_idx > 0 {
+                message_children.push(KeyedView::new(
+                    format!("jump-prefix-{}", pending.seq),
+                    Grid::new()
+                        .grid_row(0)
+                        .grid_row_span(target_row_idx as i32)
+                        .is_hit_test_visible(false)
+                        .element_ref(&self.jump_prefix_ref),
+                ));
+            }
+            message_children.push(KeyedView::new(
+                format!("jump-target-{}", pending.seq),
+                Grid::new()
+                    .grid_row(target_row_idx as i32)
+                    .is_hit_test_visible(false)
+                    .element_ref(&self.jump_target_ref),
+            ));
+        }
         for row_idx in paint_order {
             if let Some((key, row)) = slots.get_mut(row_idx).and_then(Option::take) {
                 message_children.push(KeyedView::new(key, row.grid_row(row_idx as i32)));
@@ -3721,6 +3800,39 @@ impl WinUiApp {
             ));
         }
         let pinned_bar_slot = self.render_pinned_messages(thread, palette, context);
+        if let Some(t_uid) = typing_uid {
+            let typing_label =
+                crate::winui::format_typing_indicator_label(thread, &self.threads, t_uid);
+            let typing_bottom = if sticker_suggestions.is_some() {
+                92.0
+            } else {
+                0.0
+            };
+            transcript_children.push(keyed(
+                "typing-indicator",
+                Border::new()
+                    .background(palette.header())
+                    .border_brush(palette.border_subtle_brush())
+                    .border_thickness(Thickness::new(0.0, 1.0, 1.0, 0.0))
+                    .corner_radius(CornerRadius::new(0.0, 10.0, 0.0, 0.0))
+                    .padding(Thickness::new(14.0, 5.0, 14.0, 5.0))
+                    .margin(Thickness::new(0.0, 0.0, 0.0, typing_bottom))
+                    .horizontal_alignment(HorizontalAlignment::Left)
+                    .vertical_alignment(VerticalAlignment::Bottom)
+                    .is_hit_test_visible(false)
+                    .content(
+                        StackPanel::new()
+                            .orientation(Orientation::Horizontal)
+                            .spacing(5.0)
+                            .children((
+                                label(&typing_label, 12.5, palette.primary(), FontWeight::NORMAL)
+                                    .vertical_alignment(VerticalAlignment::Center),
+                                label("···", 14.0, palette.secondary(), FontWeight::BOLD)
+                                    .vertical_alignment(VerticalAlignment::Center),
+                            )),
+                    ),
+            ));
+        }
         if let Some(strip) = sticker_suggestions {
             transcript_children.push(keyed("sticker-suggestions", strip));
         }
@@ -4397,46 +4509,25 @@ impl WinUiApp {
         }
     }
 
-    pub(super) fn pinned_message_previews(&self, thread: &Thread, limit: usize) -> Vec<String> {
+    pub(super) fn pinned_message_items(
+        &self,
+        thread: &Thread,
+        limit: usize,
+    ) -> Vec<crate::winui::PinnedMessageItem> {
         let topics = self
             .board_pins
             .get(&thread.id)
             .map(Vec::as_slice)
             .unwrap_or_default();
-        let sanitize = |text: &str| {
-            let text = crate::gui::winui_bridge::sanitize_preview_text(text);
-            if text.trim().is_empty() {
-                "[Tin nhắn]".to_owned()
-            } else {
-                truncate_chars(text.trim(), limit)
-            }
-        };
-        let pinned = thread
-            .messages
-            .iter()
-            .rev()
-            .filter(|message| message.is_pinned);
-        let loaded_ids: HashSet<_> = pinned
-            .clone()
-            .map(|message| message.board_topic_id.as_str())
-            .collect();
-        let mut previews: Vec<_> = pinned
-            .map(|message| {
-                let text = sanitize(&message.text);
-                if message.sender.trim().is_empty() {
-                    text
-                } else {
-                    format!("{}: {text}", message.sender)
-                }
-            })
-            .collect();
-        previews.extend(
-            topics
-                .iter()
-                .filter(|topic| !loaded_ids.contains(topic.id.as_str()))
-                .map(|topic| sanitize(&topic.title)),
-        );
-        previews
+        crate::winui::resolve_pinned_items(thread, topics, limit)
+    }
+
+    #[cfg(feature = "winui-offline-fixture")]
+    pub(super) fn pinned_message_previews(&self, thread: &Thread, limit: usize) -> Vec<String> {
+        self.pinned_message_items(thread, limit)
+            .into_iter()
+            .map(|item| item.preview)
+            .collect()
     }
 
     fn render_pinned_messages(
@@ -4445,11 +4536,12 @@ impl WinUiApp {
         palette: &Palette,
         context: &mut ViewContext<Self>,
     ) -> Option<View> {
-        let pinned = self.pinned_message_previews(thread, 140);
+        let pinned = self.pinned_message_items(thread, 140);
         let latest = pinned.first()?;
         let right_ctrl: View = if pinned.len() > 1 {
             Border::new()
-                .grid_column(2)
+                .grid_column(1)
+                .margin(Thickness::new(0.0, 0.0, 10.0, 0.0))
                 .vertical_alignment(VerticalAlignment::Center)
                 .pointer_cursor(InputSystemCursorShape::Hand)
                 .allow_focus_on_interaction(false)
@@ -4487,51 +4579,115 @@ impl WinUiApp {
                 )
                 .into()
         } else {
-            Border::new().grid_column(2).into()
+            Border::new().grid_column(1).into()
         };
-        let heading = Border::new()
-            .padding(Thickness::new(14.0, 7.0, 10.0, 7.0))
-            .content(
-                Grid::new()
-                    .columns([GridLength::Auto, GridLength::STAR, GridLength::Auto])
-                    .column_spacing(10.0)
-                    .children((
-                        Border::new()
-                            .vertical_alignment(VerticalAlignment::Center)
-                            .content(assets::pin_icon(16.0)),
-                        StackPanel::new().grid_column(1).spacing(1.0).children((
-                            label(
-                                "Tin nhắn đã ghim",
-                                11.5,
-                                palette.primary(),
-                                FontWeight::SEMI_BOLD,
-                            ),
-                            label(latest, 12.0, palette.secondary(), FontWeight::NORMAL)
-                                .max_lines(1)
-                                .text_trimming(TextTrimming::CharacterEllipsis),
-                        )),
-                        right_ctrl,
-                    )),
-            );
+        let latest_content = Grid::new()
+            .columns([GridLength::Auto, GridLength::STAR])
+            .column_spacing(10.0)
+            .children((
+                Border::new()
+                    .vertical_alignment(VerticalAlignment::Center)
+                    .content(assets::pin_icon(16.0)),
+                StackPanel::new().grid_column(1).spacing(1.0).children((
+                    label(
+                        "Tin nhắn đã ghim",
+                        11.5,
+                        palette.primary(),
+                        FontWeight::SEMI_BOLD,
+                    ),
+                    label(
+                        &latest.preview,
+                        12.0,
+                        palette.secondary(),
+                        FontWeight::NORMAL,
+                    )
+                    .max_lines(1)
+                    .text_trimming(TextTrimming::CharacterEllipsis),
+                )),
+            ));
+        let latest_view: View = if let Some(msg_id) = latest.message_id.clone() {
+            Border::new()
+                .grid_column(0)
+                .pointer_cursor(InputSystemCursorShape::Hand)
+                .allow_focus_on_interaction(false)
+                .content(
+                    Button::new()
+                        .style(ButtonStyle::Subtle)
+                        .resource_overrides(zalo_subtle_resources(palette))
+                        .padding(Thickness::new(14.0, 7.0, 10.0, 7.0))
+                        .min_width(0.0)
+                        .min_height(0.0)
+                        .horizontal_alignment(HorizontalAlignment::Stretch)
+                        .horizontal_content_alignment(HorizontalAlignment::Stretch)
+                        .automation_name("Cuộn tới tin nhắn đã ghim")
+                        .on_click(context.message(Message::RichMessage(
+                            rich_messages::Action::JumpToPinnedMessage(thread.id.clone(), msg_id),
+                        )))
+                        .content(latest_content)
+                        .tooltip("Nhấn để cuộn tới tin nhắn đã ghim"),
+                )
+                .into()
+        } else {
+            Border::new()
+                .grid_column(0)
+                .padding(Thickness::new(14.0, 7.0, 10.0, 7.0))
+                .content(latest_content)
+                .into()
+        };
+        let heading = Grid::new()
+            .columns([GridLength::STAR, GridLength::Auto])
+            .column_spacing(6.0)
+            .children((latest_view, right_ctrl));
         let mut stack: Vec<View> = vec![heading.into()];
         if self.pinned_expanded && pinned.len() > 1 {
-            let previews: Vec<_> = pinned.into_iter().skip(1).collect();
-            let extras = VirtualSource::new(0, previews.len(), Key::from, {
+            let items: Vec<_> = pinned.into_iter().skip(1).collect();
+            let sender = context.sender();
+            let tid = thread.id.clone();
+            let extras = VirtualSource::new(0, items.len(), Key::from, {
                 let palette = *palette;
                 move |index| {
-                    Border::new()
-                        .border_brush(palette.border_subtle_brush())
-                        .border_thickness(Thickness::new(0.0, 1.0, 0.0, 0.0))
-                        .padding(Thickness::new(40.0, 6.0, 14.0, 6.0))
-                        .content(
-                            label(
-                                previews.get(index).map_or("", String::as_str),
-                                12.0,
-                                palette.primary(),
-                                FontWeight::NORMAL,
+                    let Some(item) = items.get(index) else {
+                        return Border::new();
+                    };
+                    let text_view = label(
+                        &item.preview,
+                        12.0,
+                        palette.primary(),
+                        FontWeight::NORMAL,
+                    )
+                    .text_wrapping(TextWrapping::Wrap);
+                    if let Some(msg_id) = item.message_id.clone() {
+                        Border::new()
+                            .border_brush(palette.border_subtle_brush())
+                            .border_thickness(Thickness::new(0.0, 1.0, 0.0, 0.0))
+                            .pointer_cursor(InputSystemCursorShape::Hand)
+                            .allow_focus_on_interaction(false)
+                            .content(
+                                Button::new()
+                                    .style(ButtonStyle::Subtle)
+                                    .resource_overrides(zalo_subtle_resources(&palette))
+                                    .padding(Thickness::new(40.0, 6.0, 14.0, 6.0))
+                                    .min_width(0.0)
+                                    .min_height(0.0)
+                                    .horizontal_alignment(HorizontalAlignment::Stretch)
+                                    .horizontal_content_alignment(HorizontalAlignment::Stretch)
+                                    .automation_name("Cuộn tới tin nhắn đã ghim")
+                                    .on_click(sender.message(Message::RichMessage(
+                                        rich_messages::Action::JumpToPinnedMessage(
+                                            tid.clone(),
+                                            msg_id,
+                                        ),
+                                    )))
+                                    .content(text_view)
+                                    .tooltip("Nhấn để cuộn tới tin nhắn đã ghim"),
                             )
-                            .text_wrapping(TextWrapping::Wrap),
-                        )
+                    } else {
+                        Border::new()
+                            .border_brush(palette.border_subtle_brush())
+                            .border_thickness(Thickness::new(0.0, 1.0, 0.0, 0.0))
+                            .padding(Thickness::new(40.0, 6.0, 14.0, 6.0))
+                            .content(text_view)
+                    }
                 }
             });
             stack.push(
@@ -4605,17 +4761,50 @@ impl WinUiApp {
         } else {
             (msg.sender.trim().to_string(), thread.avatar.clone())
         };
+        let sender_profile = (!outgoing)
+            .then(|| {
+                crate::winui::resolve_message_sender_profile(
+                    thread,
+                    &self.threads,
+                    &self.user_uin,
+                    msg,
+                    &resolved_sender_name,
+                )
+            })
+            .flatten();
         let mut header_items: Vec<View> = Vec::new();
         if thread.is_group && show_sender && !outgoing && !resolved_sender_name.is_empty() {
-            header_items.push(
-                label(
-                    &resolved_sender_name,
-                    self.scaled_font(13.0),
-                    palette.secondary(),
-                    FontWeight::MEDIUM,
-                )
-                .into(),
+            let sender_label = label(
+                &resolved_sender_name,
+                self.scaled_font(13.0),
+                palette.secondary(),
+                FontWeight::MEDIUM,
             );
+            if let Some((ref uid, ref name)) = sender_profile {
+                header_items.push(
+                    Border::new()
+                        .horizontal_alignment(HorizontalAlignment::Left)
+                        .pointer_cursor(InputSystemCursorShape::Hand)
+                        .allow_focus_on_interaction(false)
+                        .content(
+                            Button::new()
+                                .style(ButtonStyle::Subtle)
+                                .resource_overrides(transparent_button_resources())
+                                .padding(Thickness::uniform(0.0))
+                                .min_width(0.0)
+                                .min_height(0.0)
+                                .automation_name(&format!("Xem thông tin {name}"))
+                                .on_click(
+                                    context.message(Message::OpenProfile(uid.clone(), name.clone())),
+                                )
+                                .content(sender_label)
+                                .tooltip(format!("Xem thông tin {name}")),
+                        )
+                        .into(),
+                );
+            } else {
+                header_items.push(sender_label.into());
+            }
         }
 
         let mut has_quote = false;
@@ -4941,11 +5130,14 @@ impl WinUiApp {
             if let Some(caption) = photo_caption_opt {
                 let menu = self.message_menu_for_text(msg, thread, context);
                 body_items.push(self.render_message_text(
-                    msg,
-                    &caption,
-                    self.scaled_font(14.5),
-                    text_brush,
-                    palette,
+                    MessageTextSpec {
+                        thread,
+                        msg,
+                        text: &caption,
+                        size: self.scaled_font(14.5),
+                        brush: text_brush,
+                        palette,
+                    },
                     menu,
                     context,
                 ));
@@ -5608,11 +5800,14 @@ impl WinUiApp {
                 if let Some(caption) = video_caption_opt {
                     let menu = self.message_menu_for_text(msg, thread, context);
                     body_items.push(self.render_message_text(
-                        msg,
-                        &caption,
-                        self.scaled_font(14.5),
-                        text_brush,
-                        palette,
+                        MessageTextSpec {
+                            thread,
+                            msg,
+                            text: &caption,
+                            size: self.scaled_font(14.5),
+                            brush: text_brush,
+                            palette,
+                        },
                         menu,
                         context,
                     ));
@@ -5895,11 +6090,14 @@ impl WinUiApp {
             } else {
                 let menu = self.message_menu_for_text(msg, thread, context);
                 body_items.push(self.render_message_text(
-                    msg,
-                    &msg.text,
-                    self.scaled_font(15.0),
-                    text_brush,
-                    palette,
+                    MessageTextSpec {
+                        thread,
+                        msg,
+                        text: &msg.text,
+                        size: self.scaled_font(15.0),
+                        brush: text_brush,
+                        palette,
+                    },
                     menu,
                     context,
                 ));
@@ -6393,8 +6591,30 @@ impl WinUiApp {
             let key = member_avatar
                 .as_deref()
                 .and_then(crate::gui::avatar_cache_key);
-            self.render_avatar(key.as_deref(), &resolved_sender_name, 40.0, palette)
-                .vertical_alignment(VerticalAlignment::Top)
+            let avatar_view =
+                self.render_avatar(key.as_deref(), &resolved_sender_name, 40.0, palette);
+            if let Some((uid, name)) = sender_profile {
+                Border::new()
+                    .vertical_alignment(VerticalAlignment::Top)
+                    .pointer_cursor(InputSystemCursorShape::Hand)
+                    .allow_focus_on_interaction(false)
+                    .content(
+                        Button::new()
+                            .style(ButtonStyle::Subtle)
+                            .resource_overrides(transparent_button_resources())
+                            .padding(Thickness::uniform(0.0))
+                            .min_width(0.0)
+                            .min_height(0.0)
+                            .width(40.0)
+                            .height(40.0)
+                            .automation_name(&format!("Xem thông tin {name}"))
+                            .on_click(context.message(Message::OpenProfile(uid, name.clone())))
+                            .content(avatar_view)
+                            .tooltip(format!("Xem thông tin {name}")),
+                    )
+            } else {
+                avatar_view.vertical_alignment(VerticalAlignment::Top)
+            }
         } else {
             Border::new()
         };
@@ -7739,13 +7959,87 @@ impl WinUiApp {
         crate::winui::message_bubble_max_width(self.transcript_width, fallback)
     }
 
+    fn make_mention_view(
+        &self,
+        spec: &MessageTextSpec<'_>,
+        mention_text: String,
+        context: &mut ViewContext<Self>,
+    ) -> View {
+        let MessageTextSpec {
+            thread,
+            msg,
+            text: text_value,
+            size,
+            palette,
+            ..
+        } = *spec;
+        let mention_label = TextBlock::new()
+            .text(&mention_text)
+            .font_size(size)
+            .font_weight(FontWeight::MEDIUM)
+            .foreground(Brush::Solid(palette.link));
+        if crate::winui::is_all_mention_token(&mention_text) {
+            return mention_label.is_text_selection_enabled(true).into();
+        }
+        let resolved = crate::winui::resolve_mention_user_profile(
+            thread,
+            &self.threads,
+            &self.user_uin,
+            &self.user_name,
+            msg,
+            text_value,
+            &mention_text,
+        );
+        let (click_msg, tip, auto_name) = if let Some((uid, display_name)) = resolved {
+            (
+                Message::OpenProfile(uid, display_name.clone()),
+                format!("Xem thông tin {display_name}"),
+                format!("Xem thông tin {display_name}"),
+            )
+        } else if thread.is_group
+            || msg.wire_ref.fields.contains_key("mentions")
+            || msg
+                .history_source
+                .as_ref()
+                .and_then(|s| s.pointer("/meta/mentionsList"))
+                .is_some()
+        {
+            (
+                Message::OpenMentionProfile(
+                    thread.id.clone(),
+                    msg.id.clone(),
+                    mention_text.clone(),
+                ),
+                "Xem thông tin cá nhân".to_owned(),
+                mention_text,
+            )
+        } else {
+            return mention_label.is_text_selection_enabled(true).into();
+        };
+        Border::new()
+            .pointer_cursor(InputSystemCursorShape::Hand)
+            .allow_focus_on_interaction(false)
+            .content(
+                Button::new()
+                    .style(ButtonStyle::Subtle)
+                    .resource_overrides(transparent_button_resources())
+                    .padding(Thickness::uniform(0.0))
+                    .min_width(0.0)
+                    .min_height(0.0)
+                    .background(Color::transparent())
+                    .horizontal_alignment(HorizontalAlignment::Left)
+                    .horizontal_content_alignment(HorizontalAlignment::Left)
+                    .automation_name(&auto_name)
+                    .on_click(context.message(click_msg))
+                    .content(mention_label)
+                    .tooltip(tip),
+            )
+            .into()
+    }
+
     fn render_message_text(
         &self,
-        msg: &ChatMessage,
-        text_value: &str,
-        size: f64,
-        text_brush: Brush,
-        palette: &Palette,
+        spec: MessageTextSpec<'_>,
         menu: Option<Menu>,
         context: &mut ViewContext<Self>,
     ) -> View {
@@ -7754,6 +8048,22 @@ impl WinUiApp {
         };
         use crate::gui::messages::{parse_inline_md_runs_for_message, InlineMdRun};
 
+        let MessageTextSpec {
+            thread,
+            msg,
+            text: text_value,
+            size,
+            brush: text_brush,
+            palette,
+        } = spec;
+        let mention_spec = MessageTextSpec {
+            thread,
+            msg,
+            text: text_value,
+            size,
+            brush: text_brush,
+            palette,
+        };
         let single_line_chars =
             crate::winui::message_single_line_char_budget(self.message_bubble_max_width(), size);
 
@@ -7833,7 +8143,8 @@ impl WinUiApp {
         let may_have_link = text_value.contains("http://")
             || text_value.contains("https://")
             || text_value.contains("www.");
-        if (render_markdown || may_have_link)
+        let may_have_mention = text_value.contains('@');
+        if (render_markdown || may_have_link || may_have_mention)
             && text_value.len() <= super::super::MAX_FORMATTED_MESSAGE_BYTES
         {
             let runs = parse_inline_md_runs_for_message(
@@ -7854,6 +8165,7 @@ impl WinUiApp {
                         bold: bool,
                         mention: bool,
                     },
+                    Mention(String),
                     Link {
                         label: String,
                         url: String,
@@ -7901,7 +8213,7 @@ impl WinUiApp {
                                 false,
                                 crate::winui::normalize_clickable_web_url(url),
                             ),
-                            InlineMdRun::Mention(t) => (t.as_str(), render_markdown, render_markdown, None),
+                            InlineMdRun::Mention(t) => (t.as_str(), render_markdown, true, None),
                             InlineMdRun::Bold(t) => (t.as_str(), render_markdown, false, None),
                             InlineMdRun::Plain(t)
                             | InlineMdRun::Italic(t)
@@ -7915,6 +8227,10 @@ impl WinUiApp {
                                 label: part.to_string(),
                                 url,
                             });
+                        }
+                    } else if mention && !crate::winui::is_all_mention_token(part) {
+                        if let Some(last) = parsed_lines.last_mut() {
+                            last.push(LinkSeg::Mention(part.to_string()));
                         }
                     } else {
                         for (idx, seg) in part.split('\n').enumerate() {
@@ -7939,16 +8255,20 @@ impl WinUiApp {
                         if segs.is_empty() {
                             return Border::new().height(size * 0.5).into();
                         }
-                        let has_line_link = segs.iter().any(|s| matches!(s, LinkSeg::Link { .. }));
-                        if !has_line_link {
+                        let has_interactive = segs.iter().any(|s| {
+                            matches!(s, LinkSeg::Link { .. } | LinkSeg::Mention(_))
+                        });
+                        if !has_interactive {
                             let joined: String = segs
                                 .iter()
                                 .filter_map(|s| match s {
                                     LinkSeg::Text { text, .. } => Some(text.as_str()),
-                                    LinkSeg::Link { .. } => None,
+                                    LinkSeg::Link { .. } | LinkSeg::Mention(_) => None,
                                 })
                                 .collect();
-                            let has_bold = segs.iter().any(|s| matches!(s, LinkSeg::Text { bold: true, .. }));
+                            let has_bold = segs
+                                .iter()
+                                .any(|s| matches!(s, LinkSeg::Text { bold: true, .. }));
                             let only_mention = segs.len() == 1
                                 && matches!(segs[0], LinkSeg::Text { mention: true, .. });
                             return TextBlock::new()
@@ -7969,15 +8289,21 @@ impl WinUiApp {
                                 .into();
                         }
                         if segs.len() == 1 {
-                            if let Some(LinkSeg::Link { label, url }) = segs.into_iter().next() {
-                                return make_link_view(label, url, context);
-                            }
-                            return Border::new().into();
+                            return match segs.into_iter().next() {
+                                Some(LinkSeg::Link { label, url }) => {
+                                    make_link_view(label, url, context)
+                                }
+                                Some(LinkSeg::Mention(mention_text)) => {
+                                    self.make_mention_view(&mention_spec, mention_text, context)
+                                }
+                                _ => Border::new().into(),
+                            };
                         }
                         let total_chars: usize = segs
                             .iter()
                             .map(|s| match s {
                                 LinkSeg::Text { text, .. } => text.chars().count(),
+                                LinkSeg::Mention(text) => text.chars().count(),
                                 LinkSeg::Link { label, .. } => label.chars().count(),
                             })
                             .sum();
@@ -8005,6 +8331,9 @@ impl WinUiApp {
                                         .vertical_alignment(VerticalAlignment::Center)
                                         .is_text_selection_enabled(true)
                                         .into(),
+                                    LinkSeg::Mention(mention_text) => {
+                                        self.make_mention_view(&mention_spec, mention_text, context)
+                                    }
                                     LinkSeg::Link { label, url } => {
                                         make_link_view(label, url, context)
                                     }
@@ -8031,6 +8360,14 @@ impl WinUiApp {
                             for seg in segs {
                                 match seg {
                                     LinkSeg::Text { text, .. } => text_buf.push_str(&text),
+                                    LinkSeg::Mention(mention_text) => {
+                                        flush_text(&mut text_buf, &mut stacked);
+                                        stacked.push(self.make_mention_view(
+                                            &mention_spec,
+                                            mention_text,
+                                            context,
+                                        ));
+                                    }
                                     LinkSeg::Link { label, url } => {
                                         flush_text(&mut text_buf, &mut stacked);
                                         stacked.push(make_link_view(label, url, context));
@@ -8048,15 +8385,6 @@ impl WinUiApp {
                     None => host.into(),
                 };
             }
-            if !render_markdown {
-                let block = label(text_value, size, text_brush, FontWeight::NORMAL)
-                    .text_wrapping(TextWrapping::Wrap)
-                    .is_text_selection_enabled(true);
-                return match menu {
-                    Some(menu) => block.menu(menu),
-                    None => block.into(),
-                };
-            }
             let has_mention = runs
                 .iter()
                 .any(|run| matches!(run, InlineMdRun::Mention(_)));
@@ -8068,7 +8396,7 @@ impl WinUiApp {
                 for run in &runs {
                     let (part, is_mention, is_bold) = match run {
                         InlineMdRun::Mention(t) => (t, true, true),
-                        InlineMdRun::Bold(t) => (t, false, true),
+                        InlineMdRun::Bold(t) => (t, false, render_markdown),
                         InlineMdRun::Plain(t)
                         | InlineMdRun::Italic(t)
                         | InlineMdRun::Underline(t)
@@ -8087,87 +8415,132 @@ impl WinUiApp {
                         }
                     }
                 }
-                let fits_cleanly = lines.iter().all(|line| {
-                    let total_chars: usize = line.iter().map(|(s, _, _)| s.chars().count()).sum();
-                    !line.iter().any(|(_, m, _)| *m)
-                        || total_chars <= single_line_chars
-                        || (line.len() == 2 && line[0].1 && !line[1].1)
-                });
-                if fits_cleanly {
-                    let line_views: Vec<View> = lines
-                        .into_iter()
-                        .map(|segments| {
-                            if segments.is_empty() {
-                                return Border::new().height(size * 0.5).into();
-                            }
-                            let total_chars: usize =
-                                segments.iter().map(|(s, _, _)| s.chars().count()).sum();
-                            let make_block = |(seg, is_mention, is_bold): (String, bool, bool)| {
-                                TextBlock::new()
-                                    .text(seg)
-                                    .font_size(size)
-                                    .font_weight(if is_mention {
-                                        FontWeight::MEDIUM
-                                    } else if is_bold {
-                                        FontWeight::SEMI_BOLD
+                let line_views: Vec<View> = lines
+                    .into_iter()
+                    .map(|segments| {
+                        if segments.is_empty() {
+                            return Border::new().height(size * 0.5).into();
+                        }
+                        let total_chars: usize =
+                            segments.iter().map(|(s, _, _)| s.chars().count()).sum();
+                        let has_line_mention = segments.iter().any(|(_, m, _)| *m);
+                        if !has_line_mention {
+                            let joined: String =
+                                segments.into_iter().map(|(s, _, _)| s).collect();
+                            return label(&joined, size, text_brush, FontWeight::NORMAL)
+                                .text_wrapping(TextWrapping::Wrap)
+                                .is_text_selection_enabled(true)
+                                .into();
+                        }
+                        if segments.len() == 1 && segments[0].1 {
+                            let mention_text = segments
+                                .into_iter()
+                                .next()
+                                .map(|(s, _, _)| s)
+                                .unwrap_or_default();
+                            return self.make_mention_view(&mention_spec, mention_text, context);
+                        }
+                        if total_chars <= single_line_chars {
+                            let items: Vec<View> = segments
+                                .into_iter()
+                                .map(|(seg, is_mention, is_bold)| {
+                                    if is_mention {
+                                        self.make_mention_view(&mention_spec, seg, context)
                                     } else {
-                                        FontWeight::NORMAL
-                                    })
-                                    .foreground(if is_mention {
-                                        Brush::Solid(palette.link)
-                                    } else {
-                                        text_brush
-                                    })
-                                    .is_text_selection_enabled(true)
+                                        TextBlock::new()
+                                            .text(seg)
+                                            .font_size(size)
+                                            .font_weight(if is_bold {
+                                                FontWeight::SEMI_BOLD
+                                            } else {
+                                                FontWeight::NORMAL
+                                            })
+                                            .foreground(text_brush)
+                                            .vertical_alignment(VerticalAlignment::Center)
+                                            .is_text_selection_enabled(true)
+                                            .into()
+                                    }
+                                })
+                                .collect();
+                            return StackPanel::new()
+                                .orientation(Orientation::Horizontal)
+                                .children(items)
+                                .into();
+                        }
+                        if segments.len() == 2 && segments[0].1 && !segments[1].1 {
+                            let mut iter = segments.into_iter();
+                            let Some((first_text, _, _)) = iter.next() else {
+                                return Border::new().into();
                             };
-                            if segments.len() == 2
-                                && segments[0].1
-                                && !segments[1].1
-                                && total_chars > single_line_chars
-                            {
-                                let mut iter = segments.into_iter();
-                                let Some(first) = iter.next() else {
-                                    return Border::new().into();
-                                };
-                                let Some(second) = iter.next() else {
-                                    return Border::new().into();
-                                };
-                                Grid::new()
-                                    .columns([GridLength::Auto, GridLength::STAR])
-                                    .children((
-                                        make_block(first).grid_column(0),
-                                        make_block(second)
-                                            .grid_column(1)
-                                            .text_wrapping(TextWrapping::Wrap),
-                                    ))
-                                    .into()
-                            } else if segments.iter().any(|(_, m, _)| *m) {
-                                StackPanel::new()
-                                    .orientation(Orientation::Horizontal)
-                                    .children(
-                                        segments
-                                            .into_iter()
-                                            .map(|s| make_block(s).into())
-                                            .collect::<Vec<View>>(),
-                                    )
-                                    .into()
-                            } else {
-                                let joined: String =
-                                    segments.into_iter().map(|(s, _, _)| s).collect();
-                                label(&joined, size, text_brush, FontWeight::NORMAL)
-                                    .text_wrapping(TextWrapping::Wrap)
-                                    .is_text_selection_enabled(true)
-                                    .into()
+                            let Some((second_text, _, second_bold)) = iter.next() else {
+                                return Border::new().into();
+                            };
+                            return Grid::new()
+                                .columns([GridLength::Auto, GridLength::STAR])
+                                .children((
+                                    Border::new()
+                                        .grid_column(0)
+                                        .vertical_alignment(VerticalAlignment::Top)
+                                        .content(self.make_mention_view(
+                                            &mention_spec,
+                                            first_text,
+                                            context,
+                                        )),
+                                    TextBlock::new()
+                                        .text(second_text)
+                                        .grid_column(1)
+                                        .font_size(size)
+                                        .font_weight(if second_bold {
+                                            FontWeight::SEMI_BOLD
+                                        } else {
+                                            FontWeight::NORMAL
+                                        })
+                                        .foreground(text_brush)
+                                        .text_wrapping(TextWrapping::Wrap)
+                                        .is_text_selection_enabled(true),
+                                ))
+                                .into();
+                        }
+                        let mut stacked: Vec<View> = Vec::new();
+                        let mut text_buf = String::new();
+                        let flush_text = |buf: &mut String, out: &mut Vec<View>| {
+                            if !buf.is_empty() {
+                                out.push(
+                                    label(buf, size, text_brush, FontWeight::NORMAL)
+                                        .text_wrapping(TextWrapping::Wrap)
+                                        .is_text_selection_enabled(true)
+                                        .into(),
+                                );
+                                buf.clear();
                             }
-                        })
-                        .collect();
-                    let stack = StackPanel::new().spacing(2.0).children(line_views);
-                    let host = Border::new().content(stack);
-                    return match menu {
-                        Some(menu) => host.menu(menu),
-                        None => host.into(),
-                    };
-                }
+                        };
+                        for (seg, is_mention, _) in segments {
+                            if is_mention {
+                                flush_text(&mut text_buf, &mut stacked);
+                                stacked.push(self.make_mention_view(&mention_spec, seg, context));
+                            } else {
+                                text_buf.push_str(&seg);
+                            }
+                        }
+                        flush_text(&mut text_buf, &mut stacked);
+                        StackPanel::new().spacing(2.0).children(stacked).into()
+                    })
+                    .collect();
+                let stack = StackPanel::new().spacing(2.0).children(line_views);
+                let host = Border::new().content(stack);
+                return match menu {
+                    Some(menu) => host.menu(menu),
+                    None => host.into(),
+                };
+            }
+            if !render_markdown {
+                let block = label(text_value, size, text_brush, FontWeight::NORMAL)
+                    .text_wrapping(TextWrapping::Wrap)
+                    .is_text_selection_enabled(true);
+                return match menu {
+                    Some(menu) => block.menu(menu),
+                    None => block.into(),
+                };
             }
             if let Some(formatted) = message_rich_text(runs) {
                 let block = RichTextBlock::new()
@@ -8189,6 +8562,15 @@ impl WinUiApp {
             None => block.into(),
         }
     }
+}
+
+struct MessageTextSpec<'a> {
+    thread: &'a Thread,
+    msg: &'a ChatMessage,
+    text: &'a str,
+    size: f64,
+    brush: Brush,
+    palette: &'a Palette,
 }
 
 fn message_rich_text(runs: Vec<crate::gui::messages::InlineMdRun>) -> Option<RichText> {

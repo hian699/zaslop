@@ -169,6 +169,26 @@ impl WinUiApp {
                 if live && self.settings.enable_notifications {
                     self.notify_incoming(&threads);
                 }
+                let live_unread_batch: Vec<(String, Vec<ChatMessage>, HashSet<String>)> = if live {
+                    threads
+                        .iter()
+                        .filter(|t| !t.id.is_empty() && t.id != "0" && !t.messages.is_empty())
+                        .map(|t| {
+                            let prev_ids: HashSet<String> = self
+                                .threads
+                                .iter()
+                                .find(|e| e.id == t.id)
+                                .into_iter()
+                                .flat_map(|e| e.messages.iter())
+                                .filter(|m| !m.id.trim().is_empty())
+                                .map(|m| m.id.clone())
+                                .collect();
+                            (t.id.clone(), t.messages.clone(), prev_ids)
+                        })
+                        .collect()
+                } else {
+                    Vec::new()
+                };
                 let live_snapshot = if live {
                     self.selected_thread_id.clone().and_then(|active_tid| {
                         if !threads.iter().any(|t| t.id == active_tid) {
@@ -185,6 +205,53 @@ impl WinUiApp {
                     None
                 };
                 self.merge_thread_list(threads);
+                if live && !live_unread_batch.is_empty() {
+                    let fg = self.shell.is_foreground();
+                    let active_tid = self.selected_thread_id.clone();
+                    let can_read_fg = !self.app_locked
+                        && self.social.workspace == social::Workspace::Chat
+                        && fg;
+                    let own_uin = self.user_uin.clone();
+                    let mut seen_to_send = Vec::new();
+                    for (tid, incoming_msgs, prev_known_ids) in live_unread_batch {
+                        let is_active_fg = can_read_fg && active_tid.as_deref() == Some(tid.as_str());
+                        if let Some(thread) = self.threads.iter_mut().find(|t| t.id == tid) {
+                            let has_incoming = incoming_msgs.iter().any(|m| !m.is_outgoing);
+                            if has_incoming {
+                                if !thread.is_group {
+                                    self.typing.remove(&tid);
+                                } else if let Some((typing_uid, _)) = self.typing.get(&tid) {
+                                    if incoming_msgs.iter().any(|m| {
+                                        !m.is_outgoing
+                                            && crate::chat::sidebar_sender_id(m).as_deref()
+                                                == Some(typing_uid.as_str())
+                                    }) {
+                                        self.typing.remove(&tid);
+                                    }
+                                }
+                            }
+                            let _ = crate::winui::record_live_incoming_unread(
+                                thread,
+                                &incoming_msgs,
+                                &prev_known_ids,
+                                is_active_fg,
+                                &own_uin,
+                            );
+                            if is_active_fg
+                                && incoming_msgs
+                                    .iter()
+                                    .any(|m| !m.is_outgoing && !prev_known_ids.contains(&m.id))
+                            {
+                                seen_to_send.push(tid);
+                            }
+                        }
+                    }
+                    for tid in seen_to_send {
+                        self.send_seen_for(&tid);
+                    }
+                    self.mark_sidebar_dirty();
+                }
+                self.check_pending_jump_after_history();
                 self.flush_pending_toasts();
                 if let Some((active_tid, before_keys, prev_max_ts)) = live_snapshot {
                     let fresh: Vec<(String, bool)> = self
@@ -257,6 +324,7 @@ impl WinUiApp {
                         self.scroll_to_latest_sent_y = None;
                         self.scroll_to_latest_retries = 0;
                     }
+                    self.check_pending_jump_after_history();
                     self.schedule_assets();
                 }
             }
@@ -505,7 +573,7 @@ impl WinUiApp {
             }
             WorkerEvent::Typing(events) => {
                 let now = Instant::now();
-                let until = now + Duration::from_secs(4);
+                let until = now + Duration::from_secs(6);
                 for ev in events {
                     if ev.uid == self.user_uin {
                         continue;
@@ -2017,6 +2085,7 @@ impl WinUiApp {
         self.message_entrances.clear();
         self.scroll_to_latest_animated = false;
         self.scroll_to_latest_sent_y = None;
+        self.cancel_pending_jump_scroll();
         self.mark_sidebar_dirty();
         self.pinned_expanded = false;
         self.reset_attachment_input();

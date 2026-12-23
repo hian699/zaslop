@@ -1124,7 +1124,7 @@ impl WinUiApp {
             context,
         )];
         if self.info_sidebar.board_expanded {
-            let pinned = self.pinned_message_previews(thread, 72);
+            let pinned = self.pinned_message_items(thread, 72);
             let mut inner: Vec<View> = vec![
                 Button::new()
                     .style(ButtonStyle::Subtle)
@@ -1204,30 +1204,65 @@ impl WinUiApp {
                     )
                     .into(),
             ];
-            for text in pinned.into_iter().take(MAX_PINNED_PREVIEWS) {
-                inner.push(
-                    Border::new()
-                        .margin(Thickness::new(14.0, 2.0, 14.0, 2.0))
-                        .padding(Thickness::new(8.0, 5.0, 8.0, 5.0))
-                        .background(palette.quote_bg)
-                        .corner_radius(6.0)
-                        .content(
-                            Grid::new()
-                                .columns([GridLength::Auto, GridLength::STAR])
-                                .column_spacing(6.0)
-                                .children((
-                                    Border::new()
-                                        .vertical_alignment(VerticalAlignment::Center)
-                                        .content(assets::pin_icon(14.0)),
-                                    label(&text, 13.0, palette.secondary(), FontWeight::NORMAL)
-                                        .grid_column(1)
-                                        .max_lines(1)
-                                        .text_trimming(TextTrimming::CharacterEllipsis)
-                                        .vertical_alignment(VerticalAlignment::Center),
-                                )),
+            for item in pinned.into_iter().take(MAX_PINNED_PREVIEWS) {
+                let row_inner = Grid::new()
+                    .columns([GridLength::Auto, GridLength::STAR])
+                    .column_spacing(6.0)
+                    .children((
+                        Border::new()
+                            .vertical_alignment(VerticalAlignment::Center)
+                            .content(assets::pin_icon(14.0)),
+                        label(
+                            &item.preview,
+                            13.0,
+                            palette.secondary(),
+                            FontWeight::NORMAL,
                         )
-                        .into(),
-                );
+                        .grid_column(1)
+                        .max_lines(1)
+                        .text_trimming(TextTrimming::CharacterEllipsis)
+                        .vertical_alignment(VerticalAlignment::Center),
+                    ));
+                if let Some(msg_id) = item.message_id {
+                    inner.push(
+                        Border::new()
+                            .margin(Thickness::new(14.0, 2.0, 14.0, 2.0))
+                            .background(palette.quote_bg)
+                            .corner_radius(6.0)
+                            .pointer_cursor(InputSystemCursorShape::Hand)
+                            .allow_focus_on_interaction(false)
+                            .content(
+                                Button::new()
+                                    .style(ButtonStyle::Subtle)
+                                    .resource_overrides(zalo_subtle_resources(palette))
+                                    .padding(Thickness::new(8.0, 5.0, 8.0, 5.0))
+                                    .min_width(0.0)
+                                    .min_height(0.0)
+                                    .horizontal_alignment(HorizontalAlignment::Stretch)
+                                    .horizontal_content_alignment(HorizontalAlignment::Stretch)
+                                    .automation_name("Cuộn tới tin nhắn đã ghim")
+                                    .on_click(context.message(Message::RichMessage(
+                                        rich_messages::Action::JumpToPinnedMessage(
+                                            thread.id.clone(),
+                                            msg_id,
+                                        ),
+                                    )))
+                                    .content(row_inner)
+                                    .tooltip("Nhấn để cuộn tới tin nhắn đã ghim"),
+                            )
+                            .into(),
+                    );
+                } else {
+                    inner.push(
+                        Border::new()
+                            .margin(Thickness::new(14.0, 2.0, 14.0, 2.0))
+                            .padding(Thickness::new(8.0, 5.0, 8.0, 5.0))
+                            .background(palette.quote_bg)
+                            .corner_radius(6.0)
+                            .content(row_inner)
+                            .into(),
+                    );
+                }
             }
             children.push(
                 StackPanel::new()

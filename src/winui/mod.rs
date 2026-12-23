@@ -83,6 +83,7 @@ pub struct TimerNeeds {
     pub qr_countdown_active: bool,
     pub qr_expires_at: Option<std::time::Instant>,
     pub banner_expires_at: Option<std::time::Instant>,
+    pub highlight_expires_at: Option<std::time::Instant>,
     pub next_toast_deadline: Option<std::time::Instant>,
     pub idle_lock_remaining: Option<std::time::Duration>,
     pub message_entrance_delay: Option<std::time::Duration>,
@@ -131,6 +132,13 @@ pub fn next_timer_delay(now: std::time::Instant, needs: TimerNeeds) -> Option<st
         );
     }
     if let Some(expiry) = needs.banner_expires_at {
+        consider(
+            expiry
+                .saturating_duration_since(now)
+                .max(Duration::from_millis(50)),
+        );
+    }
+    if let Some(expiry) = needs.highlight_expires_at {
         consider(
             expiry
                 .saturating_duration_since(now)
@@ -2328,4 +2336,522 @@ pub fn format_bank_card_message(account: &crate::chat::BankAccountItem) -> Strin
         lines.push(format!("Chủ tài khoản: {}", account.holder_name.trim()));
     }
     lines.join("\n")
+}
+
+#[doc(hidden)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PinnedMessageItem {
+    pub preview: String,
+    pub message_id: Option<String>,
+}
+
+fn non_empty_message_id(msg: &crate::chat::ChatMessage) -> Option<String> {
+    if !msg.id.trim().is_empty() {
+        Some(msg.id.clone())
+    } else if !msg.client_message_id.trim().is_empty() {
+        Some(msg.client_message_id.clone())
+    } else {
+        None
+    }
+}
+
+#[doc(hidden)]
+pub fn resolve_pinned_items(
+    thread: &crate::chat::Thread,
+    board_pins: &[crate::chat::BoardTopic],
+    limit: usize,
+) -> Vec<PinnedMessageItem> {
+    use std::collections::HashSet;
+
+    let sanitize = |text: &str| {
+        let cleaned = crate::gui::winui_bridge::sanitize_preview_text(text);
+        if cleaned.trim().is_empty() {
+            "[Tin nhắn]".to_owned()
+        } else {
+            util::truncate_chars(cleaned.trim(), limit)
+        }
+    };
+    let format_msg_preview = |msg: &crate::chat::ChatMessage| {
+        let text = sanitize(&msg.text);
+        if msg.sender.trim().is_empty() {
+            text
+        } else {
+            format!("{}: {text}", msg.sender)
+        }
+    };
+
+    let mut loaded_topic_ids: HashSet<&str> = HashSet::new();
+    let mut loaded_indices: HashSet<usize> = HashSet::new();
+    let mut items: Vec<PinnedMessageItem> = Vec::new();
+
+    for (idx, message) in thread.messages.iter().enumerate().rev() {
+        if !message.is_pinned {
+            continue;
+        }
+        if !message.board_topic_id.is_empty() {
+            loaded_topic_ids.insert(message.board_topic_id.as_str());
+        }
+        loaded_indices.insert(idx);
+        items.push(PinnedMessageItem {
+            preview: format_msg_preview(message),
+            message_id: non_empty_message_id(message),
+        });
+    }
+
+    for topic in board_pins {
+        if loaded_topic_ids.contains(topic.id.as_str()) {
+            continue;
+        }
+        if let Some(idx) = topic.message_index(&thread.messages) {
+            if loaded_indices.insert(idx) {
+                if let Some(message) = thread.messages.get(idx) {
+                    items.push(PinnedMessageItem {
+                        preview: format_msg_preview(message),
+                        message_id: non_empty_message_id(message),
+                    });
+                }
+            }
+            continue;
+        }
+        let message_id = topic
+            .server_message_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .or_else(|| {
+                topic
+                    .client_message_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|id| !id.is_empty())
+            })
+            .map(str::to_owned);
+        items.push(PinnedMessageItem {
+            preview: sanitize(&topic.title),
+            message_id,
+        });
+    }
+
+    items
+}
+
+#[doc(hidden)]
+pub fn compute_transcript_jump_offset(
+    target_row_idx: usize,
+    prefix_height: f64,
+    target_height: f64,
+    viewport_height: f64,
+    extent_height: f64,
+) -> f64 {
+    const TOP_PADDING: f64 = 12.0;
+    const ROW_SPACING: f64 = 2.0;
+    if !prefix_height.is_finite()
+        || !target_height.is_finite()
+        || !viewport_height.is_finite()
+        || !extent_height.is_finite()
+    {
+        return 0.0;
+    }
+    let max_offset = (extent_height - viewport_height).max(0.0);
+    if max_offset <= 0.5 {
+        return 0.0;
+    }
+    let target_top = TOP_PADDING
+        + if target_row_idx > 0 {
+            prefix_height.max(0.0) + ROW_SPACING
+        } else {
+            0.0
+        };
+    let desired = (target_top - (viewport_height - target_height.max(0.0)).max(0.0) * 0.5).max(0.0);
+    desired.min(max_offset)
+}
+
+#[doc(hidden)]
+pub fn resolve_message_sender_profile(
+    thread: &crate::chat::Thread,
+    all_threads: &[crate::chat::Thread],
+    own_uin: &str,
+    msg: &crate::chat::ChatMessage,
+    resolved_sender_name: &str,
+) -> Option<(String, String)> {
+    let trimmed_resolved = resolved_sender_name.trim();
+    if msg.is_outgoing {
+        return crate::account_manager::is_safe_uin(own_uin)
+            .then(|| (own_uin.to_owned(), trimmed_resolved.to_owned()));
+    }
+    if !thread.is_group {
+        if crate::chat::is_cloud_thread(thread, own_uin)
+            || crate::chat::is_oa_or_system_thread(thread)
+        {
+            return None;
+        }
+        let uid = crate::chat::sidebar_sender_id(msg)
+            .filter(|id| crate::account_manager::is_safe_uin(id))
+            .unwrap_or_else(|| thread.id.clone());
+        if !crate::account_manager::is_safe_uin(&uid) {
+            return None;
+        }
+        let display_name = if !trimmed_resolved.is_empty() {
+            trimmed_resolved
+        } else if !thread.name.trim().is_empty() {
+            thread.name.trim()
+        } else {
+            msg.sender.trim()
+        };
+        return Some((uid, display_name.to_owned()));
+    }
+
+    let mut uid = crate::chat::sidebar_sender_id(msg)
+        .filter(|id| crate::account_manager::is_safe_uin(id))
+        .unwrap_or_default();
+    let mut member_name: Option<&str> = None;
+    let resolved_lower = trimmed_resolved.to_lowercase();
+    let sender_lower = msg.sender.trim().to_lowercase();
+
+    if !uid.is_empty() {
+        member_name = thread
+            .presentation
+            .members
+            .iter()
+            .find(|m| m.id == uid && !m.name.trim().is_empty())
+            .map(|m| m.name.trim());
+    } else if !resolved_lower.is_empty() || !sender_lower.is_empty() {
+        if let Some(member) = thread.presentation.members.iter().find(|m| {
+            let name_lower = m.name.trim().to_lowercase();
+            !name_lower.is_empty()
+                && (( !resolved_lower.is_empty() && name_lower == resolved_lower)
+                    || (!sender_lower.is_empty() && name_lower == sender_lower))
+                && crate::account_manager::is_safe_uin(&m.id)
+        }) {
+            uid = member.id.clone();
+            member_name = Some(member.name.trim());
+        }
+    }
+
+    if uid.is_empty() && (!resolved_lower.is_empty() || !sender_lower.is_empty()) {
+        if let Some(friend) = all_threads.iter().find(|t| {
+            !t.is_group
+                && !crate::chat::is_cloud_thread(t, own_uin)
+                && !crate::chat::is_oa_or_system_thread(t)
+                && crate::account_manager::is_safe_uin(&t.id)
+                && {
+                    let name_lower = t.name.trim().to_lowercase();
+                    !name_lower.is_empty()
+                        && ((!resolved_lower.is_empty() && name_lower == resolved_lower)
+                            || (!sender_lower.is_empty() && name_lower == sender_lower))
+                }
+        }) {
+            uid = friend.id.clone();
+            if member_name.is_none() && !friend.name.trim().is_empty() {
+                member_name = Some(friend.name.trim());
+            }
+        }
+    }
+
+    if !crate::account_manager::is_safe_uin(&uid) {
+        return None;
+    }
+    let display_name = if !trimmed_resolved.is_empty() {
+        trimmed_resolved
+    } else if let Some(name) = member_name {
+        name
+    } else {
+        msg.sender.trim()
+    };
+    Some((uid, display_name.to_owned()))
+}
+
+#[doc(hidden)]
+pub fn is_all_mention_token(mention_with_at: &str) -> bool {
+    let lower = mention_with_at.trim().to_lowercase();
+    matches!(lower.as_str(), "@all" | "@tất cả" | "@tat ca")
+}
+
+fn json_mention_uid(item: &serde_json::Value) -> Option<String> {
+    let uid = item
+        .get("uid")
+        .or_else(|| item.get("userId"))
+        .and_then(|v| {
+            v.as_str()
+                .map(str::to_string)
+                .or_else(|| v.as_u64().map(|n| n.to_string()))
+        })?;
+    if uid == "-1" || !crate::account_manager::is_safe_uin(&uid) {
+        return None;
+    }
+    Some(uid)
+}
+
+fn match_mention_in_source(
+    list: &[serde_json::Value],
+    source_text: &str,
+    clean_lower: &str,
+) -> Option<String> {
+    let utf16: Vec<u16> = source_text.encode_utf16().collect();
+    for item in list {
+        let Some(item_uid) = json_mention_uid(item) else {
+            continue;
+        };
+        let pos = item
+            .get("pos")
+            .and_then(|v| v.as_u64().or_else(|| v.as_str().and_then(|s| s.parse().ok())))
+            .map(|n| n as usize);
+        let len = item
+            .get("len")
+            .and_then(|v| v.as_u64().or_else(|| v.as_str().and_then(|s| s.parse().ok())))
+            .map(|n| n as usize);
+        if let (Some(p), Some(l)) = (pos, len) {
+            if let Some(slice) = utf16.get(p..p.saturating_add(l)) {
+                if let Ok(sub) = String::from_utf16(slice) {
+                    if sub.trim().trim_start_matches('@').trim().to_lowercase() == clean_lower {
+                        return Some(item_uid);
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+#[doc(hidden)]
+pub fn resolve_mention_user_profile(
+    thread: &crate::chat::Thread,
+    all_threads: &[crate::chat::Thread],
+    own_uin: &str,
+    own_name: &str,
+    msg: &crate::chat::ChatMessage,
+    text_value: &str,
+    mention_with_at: &str,
+) -> Option<(String, String)> {
+    if is_all_mention_token(mention_with_at) {
+        return None;
+    }
+    let clean = mention_with_at.trim().trim_start_matches('@').trim();
+    if clean.is_empty() {
+        return None;
+    }
+    let clean_lower = clean.to_lowercase();
+    let mut uid = String::new();
+    let mut name = clean.to_owned();
+
+    let raw_mentions = msg.wire_ref.fields.get("mentions").or_else(|| {
+        msg.history_source
+            .as_ref()
+            .and_then(|s| s.pointer("/meta/mentionsList"))
+    });
+    if let Some(raw) = raw_mentions {
+        let parsed: Option<Vec<serde_json::Value>> = match raw {
+            serde_json::Value::Array(a) => Some(a.clone()),
+            serde_json::Value::String(s) => serde_json::from_str(s).ok(),
+            _ => None,
+        };
+        if let Some(list) = parsed {
+            if let Some(found) = match_mention_in_source(&list, &msg.text, &clean_lower).or_else(|| {
+                (text_value != msg.text)
+                    .then(|| match_mention_in_source(&list, text_value, &clean_lower))
+                    .flatten()
+            }) {
+                uid = found;
+            }
+        }
+    }
+
+    if uid.is_empty() {
+        for (k, v) in &msg.resolved_mention_uids {
+            if k.trim().trim_start_matches('@').trim().to_lowercase() == clean_lower
+                && crate::account_manager::is_safe_uin(v)
+            {
+                uid = v.clone();
+                break;
+            }
+        }
+    }
+
+    let member_match = if !uid.is_empty() {
+        thread.presentation.members.iter().find(|m| m.id == uid)
+    } else {
+        thread.presentation.members.iter().find(|m| {
+            m.name.trim().to_lowercase() == clean_lower
+                && crate::account_manager::is_safe_uin(&m.id)
+        })
+    };
+    if let Some(member) = member_match {
+        if uid.is_empty() {
+            uid = member.id.clone();
+        }
+        if !member.name.trim().is_empty() {
+            name = member.name.trim().to_owned();
+        }
+    }
+
+    if uid.is_empty() && msg.sender.trim().to_lowercase() == clean_lower {
+        if msg.is_outgoing && crate::account_manager::is_safe_uin(own_uin) {
+            uid = own_uin.to_owned();
+        } else if let Some(sid) =
+            crate::chat::sidebar_sender_id(msg).filter(|id| crate::account_manager::is_safe_uin(id))
+        {
+            uid = sid;
+        }
+    }
+
+    if uid.is_empty()
+        && msg
+            .reply_to_sender
+            .as_deref()
+            .is_some_and(|s| s.trim().to_lowercase() == clean_lower)
+    {
+        if let Some(rid) = msg.reply_to_id.as_deref() {
+            if let Some(quoted) = thread
+                .messages
+                .iter()
+                .find(|c| crate::message_navigation::message_matches_reference(c, rid))
+            {
+                if quoted.is_outgoing && crate::account_manager::is_safe_uin(own_uin) {
+                    uid = own_uin.to_owned();
+                } else if let Some(sid) = crate::chat::sidebar_sender_id(quoted)
+                    .filter(|id| crate::account_manager::is_safe_uin(id))
+                {
+                    uid = sid;
+                }
+            }
+        }
+    }
+
+    if uid.is_empty()
+        && !thread.is_group
+        && !crate::chat::is_cloud_thread(thread, own_uin)
+        && !crate::chat::is_oa_or_system_thread(thread)
+        && thread.name.trim().to_lowercase() == clean_lower
+        && crate::account_manager::is_safe_uin(&thread.id)
+    {
+        uid = thread.id.clone();
+    }
+
+    if uid.is_empty()
+        && !own_name.trim().is_empty()
+        && own_name.trim().to_lowercase() == clean_lower
+        && crate::account_manager::is_safe_uin(own_uin)
+    {
+        uid = own_uin.to_owned();
+    }
+
+    if uid.is_empty() {
+        if let Some(friend) = all_threads.iter().find(|t| {
+            !t.is_group
+                && !crate::chat::is_oa_or_system_thread(t)
+                && !crate::chat::is_cloud_thread(t, own_uin)
+                && crate::account_manager::is_safe_uin(&t.id)
+                && t.name.trim().to_lowercase() == clean_lower
+        }) {
+            uid = friend.id.clone();
+        }
+    }
+
+    if !crate::account_manager::is_safe_uin(&uid) {
+        return None;
+    }
+
+    if let Some(friend) = all_threads.iter().find(|t| {
+        !t.is_group
+            && !crate::chat::is_oa_or_system_thread(t)
+            && !crate::chat::is_cloud_thread(t, own_uin)
+            && t.id == uid
+            && !t.name.trim().is_empty()
+    }) {
+        name = friend.name.trim().to_owned();
+    } else if uid == own_uin && !own_name.trim().is_empty() && name == clean {
+        name = own_name.trim().to_owned();
+    }
+
+    Some((uid, name))
+}
+
+#[doc(hidden)]
+pub fn record_live_incoming_unread(
+    thread: &mut crate::chat::Thread,
+    incoming_msgs: &[crate::chat::ChatMessage],
+    prev_known_ids: &std::collections::HashSet<String>,
+    is_active_foreground: bool,
+    account_uin: &str,
+) -> bool {
+    let before = (
+        thread.unread.unread_ids.len(),
+        thread.unread.mention_ids.len(),
+        thread.unread.marked_unread,
+        thread.unread.last_seen_id.clone(),
+    );
+    for msg in incoming_msgs {
+        if msg.is_outgoing && !msg.id.trim().is_empty() {
+            thread.unread.advance_seen(&msg.id);
+            thread.unread.marked_unread = false;
+        }
+    }
+    if is_active_foreground {
+        thread.unread.read_visible(&thread.messages);
+        thread.unread.unread_ids.clear();
+        thread.unread.mention_ids.clear();
+        thread.unread.marked_unread = false;
+    } else {
+        if thread.unread.last_seen_id.is_some() {
+            thread.unread.observe_for_account(incoming_msgs, account_uin);
+        }
+        for msg in incoming_msgs {
+            if !msg.is_outgoing
+                && msg.kind != crate::message_model::MessageKind::System
+                && msg.unread_policy.counts_unread()
+                && !msg.id.trim().is_empty()
+                && !prev_known_ids.contains(&msg.id)
+                && thread.unread.last_seen_id.as_deref().is_none_or(|seen| {
+                    crate::unread::compare_ids(&msg.id, seen).is_none_or(|ord| ord.is_gt())
+                })
+            {
+                thread.unread.unread_ids.insert(msg.id.clone());
+                thread
+                    .unread
+                    .observe_mentions(std::slice::from_ref(msg), account_uin);
+            }
+        }
+    }
+    before
+        != (
+            thread.unread.unread_ids.len(),
+            thread.unread.mention_ids.len(),
+            thread.unread.marked_unread,
+            thread.unread.last_seen_id.clone(),
+        )
+}
+
+#[doc(hidden)]
+pub fn format_typing_indicator_label(
+    thread: &crate::chat::Thread,
+    all_threads: &[crate::chat::Thread],
+    typing_uid: &str,
+) -> String {
+    let name = if !thread.is_group {
+        let tname = thread.name.trim();
+        if !tname.is_empty() && crate::gui::is_displayable_sender_name(tname) {
+            tname
+        } else {
+            "Người dùng"
+        }
+    } else {
+        thread
+            .presentation
+            .members
+            .iter()
+            .find(|m| m.id == typing_uid && crate::gui::is_displayable_sender_name(&m.name))
+            .map(|m| m.name.trim())
+            .or_else(|| {
+                all_threads
+                    .iter()
+                    .find(|t| {
+                        !t.is_group
+                            && t.id == typing_uid
+                            && crate::gui::is_displayable_sender_name(&t.name)
+                    })
+                    .map(|t| t.name.trim())
+            })
+            .unwrap_or("Ai đó")
+    };
+    format!("{name} đang soạn tin")
 }

@@ -2059,6 +2059,16 @@ pub fn adopt_thread_name(target: &mut Thread, name: String, is_contact_name: boo
 
 /// Merge `incoming` thread into `target`. When `incoming_id_is_authoritative` is `true`,
 /// `target.id` is migrated to `incoming.id` so actions (chat/VoIP call) always target the active session's `userId`.
+fn is_replaceable_sender_label(name: &str) -> bool {
+    let t = name.trim();
+    t.is_empty()
+        || t == "0"
+        || t.starts_with("Hội thoại ")
+        || t.starts_with("Người dùng ")
+        || t.bytes().all(|b| b.is_ascii_digit())
+        || crate::sync_proto::is_opaque_global_sender_id(t)
+}
+
 pub fn merge_thread_into(
     target: &mut Thread,
     incoming: Thread,
@@ -2117,6 +2127,18 @@ pub fn merge_thread_into(
             existing_msg.merge_reaction_metadata(&msg);
             merge_delivery_state(&mut existing_msg.delivery, msg.delivery);
             merge_reply_metadata(existing_msg, &msg);
+            if sidebar_sender_id(existing_msg).is_none() {
+                if let Some(uid) = sidebar_sender_id(&msg) {
+                    existing_msg.wire_ref.sender = Some(serde_json::Value::String(uid));
+                }
+            }
+            if !existing_msg.is_outgoing
+                && !msg.is_outgoing
+                && is_replaceable_sender_label(&existing_msg.sender)
+                && !is_replaceable_sender_label(&msg.sender)
+            {
+                existing_msg.sender = msg.sender.clone();
+            }
             if msg.is_restored() && !existing_msg.is_restored() {
                 existing_msg.backup_local_id = Some(msg.storage_message_id().to_owned());
             }

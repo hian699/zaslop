@@ -16,6 +16,15 @@ use super::take_bootstrap;
 use super::util::{now_unix, truncate_chars, Palette};
 use super::WinUiBootstrap;
 
+pub(super) struct PendingJumpScroll {
+    pub(super) seq: u64,
+    pub(super) thread_id: String,
+    pub(super) message_id: String,
+    pub(super) from_pin: bool,
+    pub(super) history_requested: bool,
+    pub(super) retries: u8,
+}
+
 const MY_DOCUMENTS: &str = "My Documents";
 
 mod assets;
@@ -601,6 +610,7 @@ pub(super) struct SidebarRowData {
     pub(super) muted: bool,
     pub(super) unread_badge: Option<String>,
     pub(super) marked_unread: bool,
+    pub(super) is_typing: bool,
     pub(super) avatar: Option<EncodedImage>,
     pub(super) is_cloud: bool,
     pub(super) is_group: bool,
@@ -683,6 +693,8 @@ pub(super) enum Message {
     CloseTimelineLightbox,
     ReloadTimeline,
     OpenProfile(String, String),
+    OpenMentionProfile(String, String, String),
+    JumpScrollMeasured(u64),
     CloseProfile,
     ProfileCall(String),
     ProfileChat(String, String),
@@ -886,6 +898,16 @@ pub(super) struct WinUiApp {
     >,
     settings_focus_retries: u8,
     scroll_to_latest_retries: u8,
+    pub(super) jump_scroll_seq: u64,
+    pub(super) jump_active_seq: Rc<Cell<u64>>,
+    pub(super) jump_rendered_row_idx: Rc<Cell<Option<(u64, usize)>>>,
+    pub(super) jump_prefix_ref: ElementRef<Grid>,
+    pub(super) jump_target_ref: ElementRef<Grid>,
+    pub(super) jump_prefix_height: Rc<Cell<Option<(u64, f64)>>>,
+    pub(super) jump_target_height: Rc<Cell<Option<(u64, f64)>>>,
+    _jump_prefix_observation: ElementObservation,
+    _jump_target_observation: ElementObservation,
+    pub(super) pending_jump_scroll: Option<PendingJumpScroll>,
     pub(super) replying_to: Option<ChatMessage>,
     pending_attachments: Vec<attachments::PendingFile>,
     attachment_uploads: BTreeMap<u64, attachments::ActiveUpload>,
@@ -1137,8 +1159,20 @@ impl WinUiApp {
                 thread.preview.as_str()
             };
             let unread_badge = thread.unread.badge(thread.is_group);
-            let (preview_prefix, preview_kind, preview_text) =
-                classify_sidebar_preview(preview_source);
+            let is_typing = self.settings.show_typing_indicator
+                && self
+                    .typing
+                    .get(&thread.id)
+                    .is_some_and(|(_, until)| *until > Instant::now());
+            let (preview_prefix, preview_kind, preview_text) = if is_typing {
+                (
+                    String::new(),
+                    assets::PreviewIconKind::Plain,
+                    "Đang soạn tin…".to_owned(),
+                )
+            } else {
+                classify_sidebar_preview(preview_source)
+            };
             let is_cloud = crate::chat::is_cloud_thread(thread, &self.user_uin);
             let is_group = thread.is_group;
             let is_oa = crate::chat::is_oa_or_system_thread(thread);
@@ -1186,6 +1220,7 @@ impl WinUiApp {
                 muted: thread.presentation.muted || thread.unread.muted,
                 unread_badge,
                 marked_unread: thread.unread.marked_unread,
+                is_typing,
                 avatar,
                 is_cloud,
                 is_group,
@@ -1407,6 +1442,7 @@ impl WinUiApp {
 
     fn clear_unread(&mut self, tid: &str) {
         if let Some(thread) = self.threads.iter_mut().find(|thread| thread.id == tid) {
+            thread.unread.read_visible(&thread.messages);
             thread.unread.unread_ids.clear();
             thread.unread.mention_ids.clear();
             thread.unread.marked_unread = false;
@@ -1551,6 +1587,7 @@ impl WinUiApp {
         self.clear_reaction_burst();
         self.scroll_to_latest = false;
         self.transcript_target_y.set(None);
+        self.cancel_pending_jump_scroll();
         self.mark_sidebar_dirty();
     }
 
@@ -1559,6 +1596,16 @@ impl WinUiApp {
             return;
         }
         if self.selected_thread_id.as_deref() == Some(tid.as_str()) {
+            let has_badge = self
+                .threads
+                .iter()
+                .find(|t| t.id == tid)
+                .is_some_and(|t| t.unread.has_badge());
+            if has_badge {
+                self.clear_unread(&tid);
+                self.send_seen_for(&tid);
+                self.mark_sidebar_dirty();
+            }
             return;
         }
         if let Some(old) = self.selected_thread_id.clone() {
@@ -1595,6 +1642,7 @@ impl WinUiApp {
         self.scroll_to_latest_animated = false;
         self.scroll_to_latest_sent_y = None;
         self.scroll_to_latest_retries = 0;
+        self.cancel_pending_jump_scroll();
         self.message_entrances.clear();
         self.transcript_target_y.set(None);
         self.clear_unread(&tid);
@@ -1725,6 +1773,13 @@ impl WinUiApp {
                         requests.push((key, qr.to_owned()));
                     }
                 }
+                if thread.is_group && !msg.is_outgoing {
+                    if let Some(avatar) = self.resolve_member_display_name(thread, msg).1 {
+                        if let Some(key) = crate::gui::avatar_cache_key(&avatar) {
+                            requests.push((key, avatar));
+                        }
+                    }
+                }
                 let quoted_target = msg
                     .reply_to_id
                     .as_deref()
@@ -1782,35 +1837,297 @@ impl WinUiApp {
         self.schedule_info_sidebar_assets();
     }
 
+    pub(super) fn cancel_pending_jump_scroll(&mut self) {
+        self.pending_jump_scroll = None;
+        self.jump_active_seq.set(0);
+        self.jump_rendered_row_idx.set(None);
+        self.jump_prefix_height.set(None);
+        self.jump_target_height.set(None);
+    }
+
+    pub(super) fn ensure_jump_target_in_window(&mut self, tid: &str, msg_id: &str) -> bool {
+        let Some(thread) = self.threads.iter().find(|t| t.id == tid) else {
+            return false;
+        };
+        let Some(pos) = thread
+            .messages
+            .iter()
+            .position(|m| crate::message_navigation::message_matches_reference(m, msg_id))
+        else {
+            return false;
+        };
+        let from_end = thread.messages.len().saturating_sub(pos);
+        if from_end >= self.message_window {
+            self.message_window = from_end.saturating_add(16).min(2000);
+        }
+        true
+    }
+
+    pub(super) fn start_jump_scroll(&mut self, tid: String, msg_id: String, from_pin: bool) {
+        if msg_id.trim().is_empty() {
+            return;
+        }
+        if self.selected_thread_id.as_deref() != Some(tid.as_str()) {
+            self.open_thread(tid.clone());
+        }
+        self.select_workspace(social::Workspace::Chat);
+        self.transcript_pin_to_latest.set(false);
+        self.scroll_to_latest = false;
+        self.scroll_to_latest_animated = false;
+        self.scroll_to_latest_sent_y = None;
+        self.scroll_to_latest_retries = 0;
+        self.transcript_target_y.set(None);
+        let found = self.ensure_jump_target_in_window(&tid, &msg_id);
+        self.jump_scroll_seq = self.jump_scroll_seq.wrapping_add(1).max(1);
+        let seq = self.jump_scroll_seq;
+        self.jump_active_seq.set(seq);
+        self.jump_rendered_row_idx.set(None);
+        self.jump_prefix_height.set(None);
+        self.jump_target_height.set(None);
+        self.pending_jump_scroll = Some(PendingJumpScroll {
+            seq,
+            thread_id: tid.clone(),
+            message_id: msg_id.clone(),
+            from_pin,
+            history_requested: false,
+            retries: 0,
+        });
+        self.rich.highlighted_message = Some((
+            tid.clone(),
+            msg_id,
+            Instant::now() + Duration::from_secs(4),
+        ));
+        if !found && self.local_history_request.is_none() {
+            if !self.history_start_reached.contains(&tid) {
+                if let Some(pending) = self.pending_jump_scroll.as_mut() {
+                    pending.history_requested = true;
+                }
+                self.request_group_history(&tid, true);
+                self.set_banner(
+                    BannerKind::Info,
+                    "Đang tải tin nhắn cũ hơn để cuộn tới vị trí cần xem…",
+                );
+            } else {
+                self.cancel_pending_jump_scroll();
+                self.set_banner(
+                    BannerKind::Warning,
+                    "Không tìm thấy tin nhắn trong lịch sử hiện có.",
+                );
+            }
+        }
+    }
+
+    pub(super) fn try_execute_jump_scroll(&mut self) {
+        let Some((seq, tid, msg_id, from_pin, history_requested)) =
+            self.pending_jump_scroll.as_ref().map(|p| {
+                (
+                    p.seq,
+                    p.thread_id.clone(),
+                    p.message_id.clone(),
+                    p.from_pin,
+                    p.history_requested,
+                )
+            })
+        else {
+            return;
+        };
+        if self.app_locked
+            || self.social.workspace != social::Workspace::Chat
+            || self.local_history_request.is_some()
+            || self.selected_thread_id.as_deref() != Some(tid.as_str())
+        {
+            return;
+        }
+        let Some((rseq, target_row_idx)) = self.jump_rendered_row_idx.get().filter(|(s, _)| *s == seq)
+        else {
+            if !self.ensure_jump_target_in_window(&tid, &msg_id) {
+                if !history_requested && !self.history_start_reached.contains(&tid) {
+                    if let Some(pending) = self.pending_jump_scroll.as_mut() {
+                        pending.history_requested = true;
+                    }
+                    self.request_group_history(&tid, true);
+                } else if self.history_start_reached.contains(&tid) {
+                    self.cancel_pending_jump_scroll();
+                    self.set_banner(
+                        BannerKind::Warning,
+                        "Không tìm thấy tin nhắn trong lịch sử hiện có.",
+                    );
+                }
+            }
+            return;
+        };
+        let _ = rseq;
+        let Some(metrics) = self.transcript_metrics.get() else {
+            return;
+        };
+        if metrics.viewport_height <= 0.5 || metrics.extent_height <= 0.5 {
+            return;
+        }
+        let prefix_h = if target_row_idx == 0 {
+            0.0
+        } else {
+            let Some((_, h)) = self.jump_prefix_height.get().filter(|(s, _)| *s == seq) else {
+                return;
+            };
+            h
+        };
+        let Some((_, target_h)) = self.jump_target_height.get().filter(|(s, _)| *s == seq) else {
+            return;
+        };
+        let target_y = crate::winui::compute_transcript_jump_offset(
+            target_row_idx,
+            prefix_h,
+            target_h,
+            metrics.viewport_height,
+            metrics.extent_height,
+        );
+        let max_y = (metrics.extent_height - metrics.viewport_height).max(0.0);
+        let at_latest = max_y <= 0.5 || (max_y - target_y) <= 16.0;
+        self.transcript_pin_to_latest.set(at_latest);
+        self.transcript_at_latest = at_latest;
+        self.transcript_target_y.set(Some((target_y, Instant::now())));
+        let animate = !crate::winui::prefers_reduced_motion();
+        let _ = self
+            .transcript_ref
+            .request_scroll_to(0.0, target_y, animate, |_| {});
+        self.rich.highlighted_message = Some((tid, msg_id, Instant::now() + Duration::from_secs(4)));
+        self.set_banner(
+            BannerKind::Info,
+            if from_pin {
+                "Đã cuộn tới tin nhắn đã ghim."
+            } else {
+                "Đã cuộn tới tin nhắn được tham chiếu."
+            },
+        );
+        self.cancel_pending_jump_scroll();
+    }
+
+    pub(super) fn check_pending_jump_after_history(&mut self) {
+        let Some((tid, msg_id)) = self
+            .pending_jump_scroll
+            .as_ref()
+            .map(|p| (p.thread_id.clone(), p.message_id.clone()))
+        else {
+            return;
+        };
+        if self.selected_thread_id.as_deref() != Some(tid.as_str()) {
+            return;
+        }
+        if self.ensure_jump_target_in_window(&tid, &msg_id) {
+            if let Some(pending) = self.pending_jump_scroll.as_mut() {
+                pending.history_requested = false;
+                pending.retries = 0;
+            }
+            self.try_execute_jump_scroll();
+        } else if self.history_start_reached.contains(&tid) {
+            self.cancel_pending_jump_scroll();
+            self.set_banner(
+                BannerKind::Warning,
+                "Không tìm thấy tin nhắn trong lịch sử hiện có.",
+            );
+        }
+    }
+
+    pub(super) fn open_mention_profile(&mut self, tid: String, msg_id: String, mention_text: String) {
+        let resolved = self.threads.iter().find(|t| t.id == tid).and_then(|thread| {
+            let msg = thread
+                .messages
+                .iter()
+                .find(|m| crate::message_navigation::message_matches_reference(m, &msg_id))?;
+            let found = crate::winui::resolve_mention_user_profile(
+                thread,
+                &self.threads,
+                &self.user_uin,
+                &self.user_name,
+                msg,
+                &msg.text,
+                &mention_text,
+            )
+            .or_else(|| {
+                let caption = crate::gui::winui_bridge::photo_caption(msg)
+                    .or_else(|| crate::gui::winui_bridge::video_caption(msg))?;
+                crate::winui::resolve_mention_user_profile(
+                    thread,
+                    &self.threads,
+                    &self.user_uin,
+                    &self.user_name,
+                    msg,
+                    &caption,
+                    &mention_text,
+                )
+            });
+            Some((found, thread.is_group, thread.presentation.members.is_empty()))
+        });
+        match resolved {
+            Some((Some((uid, display_name)), _, _)) => self.open_profile(uid, display_name),
+            Some((None, true, true)) => {
+                if !self.fetching_group_members.contains(&tid) {
+                    self.fetching_group_members.insert(tid.clone());
+                    if !Self::send_worker(WorkerCmd::FetchGroupMembers { group_id: tid }) {
+                        self.fetching_group_members.clear();
+                    }
+                }
+                self.set_banner(
+                    BannerKind::Info,
+                    "Đang tải danh sách thành viên nhóm, vui lòng thử lại sau.",
+                );
+            }
+            _ => self.set_banner(
+                BannerKind::Warning,
+                format!("Không tìm thấy thông tin cá nhân cho {mention_text}."),
+            ),
+        }
+    }
+
     pub(super) fn resolve_member_display_name(
         &self,
         thread: &Thread,
         msg: &ChatMessage,
     ) -> (String, Option<String>) {
         let sender_id = crate::chat::sidebar_sender_id(msg);
-        let member = thread.presentation.members.iter().find(|member| {
-            sender_id.as_deref() == Some(member.id.as_str())
-                || (sender_id.is_none() && !msg.sender.is_empty() && member.name == msg.sender)
-        });
-        if let Some(member) = member {
-            let friend_name = self
-                .threads
+        let sender_trimmed = msg.sender.trim();
+        let sender_lower = sender_trimmed.to_lowercase();
+        let member = if let Some(uid) = sender_id.as_deref() {
+            thread.presentation.members.iter().find(|m| m.id == uid)
+        } else if !sender_lower.is_empty() {
+            thread
+                .presentation
+                .members
                 .iter()
-                .find(|candidate| {
-                    !candidate.is_group
-                        && candidate.id == member.id
-                        && crate::gui::winui_bridge::is_displayable_sender(&candidate.name)
-                })
-                .map(|candidate| candidate.name.trim());
-            let name = friend_name
-                .or_else(|| {
-                    let trimmed = member.name.trim();
-                    crate::gui::winui_bridge::is_displayable_sender(trimmed).then_some(trimmed)
-                })
-                .unwrap_or_else(|| msg.sender.trim());
-            return (name.to_string(), member.avatar.clone());
-        }
-        (msg.sender.trim().to_string(), None)
+                .find(|m| m.name.trim().to_lowercase() == sender_lower)
+        } else {
+            None
+        };
+        let lookup_uid = sender_id.as_deref().or_else(|| member.map(|m| m.id.as_str()));
+        let friend = if let Some(uid) = lookup_uid {
+            self.threads
+                .iter()
+                .find(|c| !c.is_group && c.id == uid)
+        } else if !sender_lower.is_empty() {
+            self.threads
+                .iter()
+                .find(|c| !c.is_group && c.name.trim().to_lowercase() == sender_lower)
+        } else {
+            None
+        };
+        let name = friend
+            .map(|c| c.name.trim())
+            .filter(|n| crate::gui::winui_bridge::is_displayable_sender(n))
+            .or_else(|| {
+                member
+                    .map(|m| m.name.trim())
+                    .filter(|n| crate::gui::winui_bridge::is_displayable_sender(n))
+            })
+            .unwrap_or(sender_trimmed);
+        let avatar = member
+            .and_then(|m| m.avatar.clone())
+            .filter(|u| !u.trim().is_empty())
+            .or_else(|| {
+                friend
+                    .and_then(|f| f.avatar.clone())
+                    .filter(|u| !u.trim().is_empty())
+            });
+        (name.to_string(), avatar)
     }
 
     pub(super) fn thread_display_name<'a>(&self, thread: &'a Thread) -> &'a str {
@@ -2141,7 +2458,11 @@ impl WinUiApp {
             crate::winui::prefers_reduced_motion(),
         );
         let _ = crate::winui::advance_right_sidebar_phase(&mut self.info_sidebar.phase, now);
+        let typing_before = self.typing.len();
         self.typing.retain(|_, (_, until)| *until > now);
+        if self.typing.len() != typing_before {
+            self.mark_sidebar_dirty();
+        }
         if self
             .banner
             .as_ref()
@@ -2188,6 +2509,30 @@ impl WinUiApp {
             self.scroll_to_latest_animated = false;
             self.scroll_to_latest_sent_y = None;
             self.scroll_to_latest_retries = 0;
+        }
+        if self
+            .rich
+            .highlighted_message
+            .as_ref()
+            .is_some_and(|(_, _, until)| now >= *until)
+        {
+            self.rich.highlighted_message = None;
+        }
+        if self.pending_jump_scroll.is_some() {
+            self.try_execute_jump_scroll();
+            let exhausted = if let Some(pending) = self.pending_jump_scroll.as_mut() {
+                if !pending.history_requested && self.local_history_request.is_none() {
+                    pending.retries = pending.retries.saturating_add(1);
+                    pending.retries >= 24
+                } else {
+                    false
+                }
+            } else {
+                false
+            };
+            if exhausted {
+                self.cancel_pending_jump_scroll();
+            }
         }
         if self.scroll_to_latest
             && !self.app_locked
@@ -2262,6 +2607,13 @@ impl WinUiApp {
                 && self.social.workspace == social::Workspace::Chat
                 && self.local_history_request.is_none()
                 && self.scroll_to_latest_retries < 12)
+            || self.pending_jump_scroll.as_ref().is_some_and(|p| {
+                !p.history_requested
+                    && p.retries < 24
+                    && !self.app_locked
+                    && self.social.workspace == social::Workspace::Chat
+                    && self.local_history_request.is_none()
+            })
             || (self.focus_reply_composer
                 && !self.app_locked
                 && self.social.workspace == social::Workspace::Chat);
@@ -2288,6 +2640,11 @@ impl WinUiApp {
                 && self.qr_state == QrState::Ready,
             qr_expires_at: self.qr_expires_at,
             banner_expires_at: self.banner.as_ref().and_then(|banner| banner.expires_at),
+            highlight_expires_at: self
+                .rich
+                .highlighted_message
+                .as_ref()
+                .map(|(_, _, until)| *until),
             next_toast_deadline: self.pending_toasts.iter().map(|toast| toast.deadline).min(),
             idle_lock_remaining,
             message_entrance_delay: crate::winui::next_entrance_delay(&self.message_entrances, now),
@@ -2405,6 +2762,7 @@ fn event_affects_sidebar(event: &WorkerEvent, avatar_keys: &HashSet<String>) -> 
         | WorkerEvent::PinnedSnapshot { .. }
         | WorkerEvent::MuteEventsReceived { .. }
         | WorkerEvent::SeenEventsReceived(_)
+        | WorkerEvent::Typing(_)
         | WorkerEvent::ReadPointsSynced { .. }
         | WorkerEvent::ArchivedChatStatusSynced { .. }
         | WorkerEvent::ArchivedChatStatusUpdated { .. }
@@ -3593,6 +3951,37 @@ impl Component for WinUiApp {
                 }
             }
         });
+        let jump_active_seq = Rc::new(Cell::new(0_u64));
+        let jump_rendered_row_idx = Rc::new(Cell::new(None::<(u64, usize)>));
+        let jump_prefix_ref = ElementRef::<Grid>::new();
+        let jump_target_ref = ElementRef::<Grid>::new();
+        let jump_prefix_height = Rc::new(Cell::new(None::<(u64, f64)>));
+        let jump_target_height = Rc::new(Cell::new(None::<(u64, f64)>));
+        let jump_sender = context.sender();
+        let observe_jump_host = |host_ref: &ElementRef<Grid>,
+                                 height_cell: &Rc<Cell<Option<(u64, f64)>>>| {
+            let active_seq = Rc::clone(&jump_active_seq);
+            let cell = Rc::clone(height_cell);
+            let tx = jump_sender.clone();
+            host_ref.observe_composition_host(move |event| {
+                let height = match event {
+                    CompositionHostEvent::Ready { height, .. }
+                    | CompositionHostEvent::Metrics { height, .. } => height,
+                };
+                if height.is_finite() && height > 0.5 {
+                    let seq = active_seq.get();
+                    if seq != 0 {
+                        let prev = cell.get();
+                        if prev.is_none_or(|(s, h)| s != seq || (h - height).abs() > 0.5) {
+                            cell.set(Some((seq, height)));
+                            let _ = tx.send(Message::JumpScrollMeasured(seq));
+                        }
+                    }
+                }
+            })
+        };
+        let _jump_prefix_observation = observe_jump_host(&jump_prefix_ref, &jump_prefix_height);
+        let _jump_target_observation = observe_jump_host(&jump_target_ref, &jump_target_height);
         let sidebar_width_override = settings.sidebar_width.map(f64::from);
         let mut app = Self {
             is_logged_in,
@@ -3690,6 +4079,16 @@ impl Component for WinUiApp {
             message_entrances: HashMap::new(),
             settings_focus_retries: 0,
             scroll_to_latest_retries: 0,
+            jump_scroll_seq: 0,
+            jump_active_seq,
+            jump_rendered_row_idx,
+            jump_prefix_ref,
+            jump_target_ref,
+            jump_prefix_height,
+            jump_target_height,
+            _jump_prefix_observation,
+            _jump_target_observation,
+            pending_jump_scroll: None,
             replying_to: None,
             pending_attachments: Vec::new(),
             attachment_uploads: BTreeMap::new(),
@@ -3988,9 +4387,13 @@ impl WinUiApp {
                     self.scroll_to_latest = true;
                 }
                 self.transcript_at_latest = at_latest;
+                if self.pending_jump_scroll.is_some() {
+                    self.try_execute_jump_scroll();
+                }
                 self.shell.ensure_child_wheel_hooks();
             }
             Message::ScrollToLatest => {
+                self.cancel_pending_jump_scroll();
                 self.transcript_pin_to_latest.set(true);
                 self.scroll_to_latest = true;
                 self.scroll_to_latest_animated = true;
@@ -4407,6 +4810,18 @@ impl WinUiApp {
             Message::CloseTimelineLightbox => self.close_timeline_lightbox(),
             Message::ReloadTimeline => self.reload_timeline(),
             Message::OpenProfile(id, name) => self.open_profile(id, name),
+            Message::OpenMentionProfile(tid, msg_id, mention) => {
+                self.open_mention_profile(tid, msg_id, mention);
+            }
+            Message::JumpScrollMeasured(seq) => {
+                if self
+                    .pending_jump_scroll
+                    .as_ref()
+                    .is_some_and(|pending| pending.seq == seq)
+                {
+                    self.try_execute_jump_scroll();
+                }
+            }
             Message::CloseProfile => self.close_profile(),
             Message::ProfileCall(id) => {
                 self.close_profile();

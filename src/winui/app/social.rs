@@ -134,6 +134,23 @@ impl WinUiApp {
             for (key, url) in photos {
                 self.request_image(key, url);
             }
+            if let Some(profile_id) = self.social.profile.as_ref().map(|p| p.id.clone()) {
+                let has_thread_avatar = self
+                    .threads
+                    .iter()
+                    .find(|t| !t.is_group && t.id == profile_id)
+                    .and_then(|t| t.avatar.as_deref())
+                    .is_some_and(|u| !u.trim().is_empty());
+                if !has_thread_avatar {
+                    let member_avatar = self
+                        .threads
+                        .iter()
+                        .flat_map(|t| t.presentation.members.iter())
+                        .find(|m| m.id == profile_id)
+                        .and_then(|m| m.avatar.clone());
+                    self.request_avatar(member_avatar.as_deref());
+                }
+            }
         }
     }
 
@@ -219,6 +236,14 @@ impl WinUiApp {
                         .iter()
                         .find(|t| !t.is_group && t.id == profile.id)
                         .and_then(Self::thread_avatar_key)
+                        .or_else(|| {
+                            self.threads
+                                .iter()
+                                .flat_map(|t| t.presentation.members.iter())
+                                .find(|m| m.id == profile.id)
+                                .and_then(|m| m.avatar.as_deref())
+                                .and_then(crate::gui::avatar_cache_key)
+                        })
                 }
             });
         let cover_img = details_ok

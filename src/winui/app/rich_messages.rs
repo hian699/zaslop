@@ -1,5 +1,6 @@
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
+use std::time::Instant;
 
 use windows_reactor::{
     Border, Brush, Button, ButtonStyle, Color, FontWeight, Grid, GridLength, HorizontalAlignment,
@@ -58,7 +59,7 @@ pub(super) struct State {
     pub(super) editing: Option<EditingDraft>,
     pub(super) edit_history_modal: Option<EditHistoryModal>,
     pub(super) reactions_dialog: Option<(String, String)>,
-    pub(super) highlighted_message: Option<(String, String)>,
+    pub(super) highlighted_message: Option<(String, String, Instant)>,
     pub(super) album_saving: HashSet<String>,
 }
 
@@ -102,6 +103,7 @@ pub(in crate::winui) enum Action {
     VoiceSeek(f64),
     VoiceCycleSpeed,
     JumpToMessage(String, String),
+    JumpToPinnedMessage(String, String),
     CopyCodeBlock(String),
 }
 
@@ -323,20 +325,11 @@ impl WinUiApp {
                 }
             }
             Action::JumpToMessage(tid, msg_id) => {
-                if self.selected_thread_id.as_deref() != Some(tid.as_str()) {
-                    self.open_thread(tid.clone());
-                }
-                self.select_workspace(social::Workspace::Chat);
-                if let Some(thread) = self.threads.iter().find(|t| t.id == tid) {
-                    if let Some(pos) = thread.messages.iter().position(|m| m.id == msg_id) {
-                        let from_end = thread.messages.len().saturating_sub(pos);
-                        if from_end >= self.message_window {
-                            self.message_window = from_end.saturating_add(20).min(500);
-                        }
-                    }
-                }
-                self.rich.highlighted_message = Some((tid, msg_id));
-                self.set_banner(BannerKind::Info, "Đã nhảy tới tin nhắn được tham chiếu.");
+                self.start_jump_scroll(tid, msg_id, false);
+            }
+            Action::JumpToPinnedMessage(tid, msg_id) => {
+                self.pinned_expanded = false;
+                self.start_jump_scroll(tid, msg_id, true);
             }
             Action::CopyCodeBlock(code) => {
                 if super::message_actions::copy_text_to_clipboard(&code) {

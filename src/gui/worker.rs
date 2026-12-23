@@ -2796,10 +2796,7 @@ pub(super) fn spawn_session_worker(session: Session, gui_tx: GuiTx, egui_ctx: eg
                                                     ..Default::default()
                                                 });
                                             if store
-                                                .hydrate_single_thread(
-                                                    &mut th,
-                                                    crate::store::MessageStore::PRELOAD_MSGS,
-                                                )
+                                                .hydrate_single_thread(&mut th, 200)
                                                 .is_ok()
                                             {
                                                 out.push(th);
@@ -6996,6 +6993,16 @@ pub(super) fn spawn_session_worker(session: Session, gui_tx: GuiTx, egui_ctx: eg
                                             }
                                             if wipe_gen_clone.load(std::sync::atomic::Ordering::SeqCst) == admission_wipe_gen {
                                                 deliver_message_deletions(&s, &uin, poll_epoch, page_deletions, &gui_tx_clone, &ctx_clone).await;
+                                            }
+                                            if wipe_gen_clone.load(std::sync::atomic::Ordering::SeqCst) == admission_wipe_gen
+                                                && !t.messages.is_empty()
+                                            {
+                                                let _ = crate::history_sync::repair_thread_global_senders(
+                                                    &s,
+                                                    &uin,
+                                                    &mut t,
+                                                )
+                                                .await;
                                             }
                                             if let Err(error) = crate::chat::filter_persisted_message_deletions(&uin, std::slice::from_mut(&mut t)) {
                                                 crate::logger::log_error("filter loaded history deletions", &error.to_string());

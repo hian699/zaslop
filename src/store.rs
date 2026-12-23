@@ -3008,6 +3008,42 @@ impl MessageStore {
                     params![&incoming_cli, &target_msg_id, thread_id],
                 )?;
             }
+            if !msg.is_outgoing && !is_tombstone && !is_incoming_undo {
+                let inc_sid = msg.sender_id.trim();
+                let inc_sid_numeric = !inc_sid.is_empty()
+                    && inc_sid != "0"
+                    && inc_sid.bytes().all(|b| b.is_ascii_digit());
+                let inc_name = msg.sender_name.trim();
+                let inc_name_displayable = !is_placeholder_sender_label(inc_name);
+                if inc_sid_numeric || inc_name_displayable {
+                    if let Some((cur_sid, cur_name)) = conn
+                        .query_row(
+                            "SELECT COALESCE(sender_id, ''), COALESCE(sender_name, '')
+                             FROM messages WHERE msg_id = ?1 AND thread_id = ?2 LIMIT 1",
+                            params![&target_msg_id, thread_id],
+                            |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+                        )
+                        .optional()?
+                    {
+                        let cur_sid_t = cur_sid.trim();
+                        let cur_sid_numeric = !cur_sid_t.is_empty()
+                            && cur_sid_t != "0"
+                            && cur_sid_t.bytes().all(|b| b.is_ascii_digit());
+                        if inc_sid_numeric && !cur_sid_numeric {
+                            conn.execute(
+                                "UPDATE messages SET sender_id = ?1 WHERE msg_id = ?2 AND thread_id = ?3",
+                                params![inc_sid, &target_msg_id, thread_id],
+                            )?;
+                        }
+                        if inc_name_displayable && is_placeholder_sender_label(&cur_name) {
+                            conn.execute(
+                                "UPDATE messages SET sender_name = ?1 WHERE msg_id = ?2 AND thread_id = ?3",
+                                params![inc_name, &target_msg_id, thread_id],
+                            )?;
+                        }
+                    }
+                }
+            }
             if is_tombstone {
                 conn.execute(
                     "UPDATE messages SET raw_json = ?1, msg_type = ?2, text = ?4,
@@ -5080,11 +5116,15 @@ impl MessageStore {
         let tx = self.conn.unchecked_transaction()?;
         let mut affected = std::collections::BTreeSet::new();
         {
-            let mut q_gid_threads =
-                tx.prepare("SELECT DISTINCT thread_id FROM messages WHERE sender_id = ?1 OR sender_name = ?1")?;
-            let mut u_sid = tx.prepare("UPDATE messages SET sender_id = ?2 WHERE sender_id = ?1")?;
-            let mut u_clear_gid_name =
-                tx.prepare("UPDATE messages SET sender_name = '' WHERE sender_name = ?1")?;
+            let mut q_gid_threads = tx.prepare(
+                "SELECT DISTINCT thread_id FROM messages WHERE sender_id = ?1 OR sender_name = ?1",
+            )?;
+            let mut u_gid = tx.prepare(
+                "UPDATE messages
+                 SET sender_id = ?2,
+                     sender_name = CASE WHEN sender_name = ?1 THEN '' ELSE sender_name END
+                 WHERE sender_id = ?1 OR sender_name = ?1",
+            )?;
             for (gid, uid) in gid_to_uid {
                 let g_t = gid.trim();
                 let u_t = uid.trim();
@@ -5100,8 +5140,7 @@ impl MessageStore {
                     affected.insert(r.get::<_, String>(0)?);
                 }
                 drop(rows);
-                u_sid.execute(params![g_t, u_t])?;
-                u_clear_gid_name.execute(params![g_t])?;
+                u_gid.execute(params![g_t, u_t])?;
             }
         }
         {
@@ -5301,7 +5340,12 @@ impl From<&ChatMessage> for StoredMessage {
         };
         let sender_id = if m.is_outgoing {
             "0".into()
-        } else if !sender_trimmed.is_empty() && sender_trimmed.bytes().all(|b| b.is_ascii_digit()) {
+        } else if let Some(sid) = crate::chat::sidebar_sender_id(m) {
+            sid
+        } else if !sender_trimmed.is_empty()
+            && (sender_trimmed.bytes().all(|b| b.is_ascii_digit())
+                || crate::sync_proto::is_opaque_global_sender_id(sender_trimmed))
+        {
             sender_trimmed.to_string()
         } else {
             String::new()

@@ -4879,6 +4879,179 @@ pub async fn repair_unresolved_global_senders_in_store(
     .await?
 }
 
+fn is_replaceable_thread_sender_label(name: &str) -> bool {
+    let t = name.trim();
+    t.is_empty()
+        || t == "0"
+        || t.starts_with("Hội thoại ")
+        || t.starts_with("Người dùng ")
+        || t.bytes().all(|b| b.is_ascii_digit())
+        || is_opaque_global_sender_id(t)
+}
+
+/// Decrypt opaque `globalNoisedId` senders and backfill missing display names on a single
+/// hydrated thread in memory, persisting resolved mappings to SQLite.
+pub async fn repair_thread_global_senders(
+    s: &Session,
+    uin: &str,
+    thread: &mut Thread,
+) -> Result<bool> {
+    if s.login.is_none() || !crate::account_manager::is_safe_uin(uin) {
+        return Ok(false);
+    }
+
+    let mut opaque_gids = Vec::new();
+    let mut seen_gids = HashSet::new();
+    let mut unnamed_uids = Vec::new();
+    let mut seen_uids = HashSet::new();
+
+    for m in &thread.messages {
+        if m.is_outgoing {
+            continue;
+        }
+        let sender_t = m.sender.trim();
+        if is_opaque_global_sender_id(sender_t) && seen_gids.insert(sender_t.to_string()) {
+            opaque_gids.push(sender_t.to_string());
+        }
+        if let Some(ws) = m
+            .wire_ref
+            .sender
+            .as_ref()
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+        {
+            if is_opaque_global_sender_id(ws) && seen_gids.insert(ws.to_string()) {
+                opaque_gids.push(ws.to_string());
+            }
+        }
+        if let Some(uid) = chat::sidebar_sender_id(m) {
+            if uid != uin
+                && is_replaceable_thread_sender_label(&m.sender)
+                && seen_uids.insert(uid.clone())
+            {
+                unnamed_uids.push(uid);
+            }
+        }
+    }
+
+    if opaque_gids.is_empty() && unnamed_uids.is_empty() {
+        return Ok(false);
+    }
+
+    let mut noise_map = snapshot_sync_v2_noise_map();
+    let mut gid_to_uid: HashMap<String, String> = HashMap::new();
+    for g in &opaque_gids {
+        let local = noise_map.resolve_to_local(g);
+        if local != g.as_str()
+            && !local.is_empty()
+            && local != "0"
+            && local.bytes().all(|b| b.is_ascii_digit())
+        {
+            gid_to_uid.insert(g.clone(), local.to_string());
+        }
+    }
+    let missing_gids: Vec<String> = opaque_gids
+        .into_iter()
+        .filter(|g| !gid_to_uid.contains_key(g))
+        .collect();
+    if !missing_gids.is_empty() {
+        let decrypted = decrypt_missing_global_ids(s, missing_gids, &mut noise_map).await;
+        gid_to_uid.extend(decrypted);
+    }
+
+    let mut known_names = HashMap::new();
+    seed_display_names_from_threads(std::slice::from_ref(thread), &mut known_names);
+    let uin_cache = uin.to_string();
+    if let Ok(cached) = tokio::task::spawn_blocking(move || {
+        chat::with_account_storage_lock(|| chat::load_threads_cache_for(&uin_cache))
+    })
+    .await
+    {
+        seed_display_names_from_threads(&cached, &mut known_names);
+    }
+
+    let mut candidate_uids: Vec<String> = Vec::new();
+    let mut seen_cand = HashSet::new();
+    for uid in gid_to_uid.values().chain(unnamed_uids.iter()) {
+        let trimmed = uid.trim();
+        if !trimmed.is_empty()
+            && trimmed != "0"
+            && trimmed != uin
+            && trimmed.bytes().all(|b| b.is_ascii_digit())
+            && seen_cand.insert(trimmed.to_string())
+        {
+            candidate_uids.push(trimmed.to_string());
+        }
+    }
+    let fetched = fetch_missing_sender_display_names(s, &candidate_uids, &known_names).await;
+    known_names.extend(fetched);
+
+    let mut changed = false;
+    for m in &mut thread.messages {
+        if m.is_outgoing {
+            continue;
+        }
+        let opaque_from_wire = m
+            .wire_ref
+            .sender
+            .as_ref()
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| is_opaque_global_sender_id(s))
+            .map(str::to_string);
+        let opaque_from_name = {
+            let s = m.sender.trim();
+            is_opaque_global_sender_id(s).then(|| s.to_string())
+        };
+        if let Some(gid) = opaque_from_wire.as_deref().or(opaque_from_name.as_deref()) {
+            if let Some(uid) = gid_to_uid.get(gid) {
+                if chat::sidebar_sender_id(m).as_deref() != Some(uid.as_str()) {
+                    m.wire_ref.sender = Some(serde_json::Value::String(uid.clone()));
+                    changed = true;
+                }
+                if opaque_from_name.is_some() {
+                    let next_name = known_names
+                        .get(uid)
+                        .cloned()
+                        .unwrap_or_default();
+                    if m.sender != next_name {
+                        m.sender = next_name;
+                        changed = true;
+                    }
+                }
+            }
+        }
+        if let Some(uid) = chat::sidebar_sender_id(m) {
+            if is_replaceable_thread_sender_label(&m.sender) {
+                if let Some(name) = known_names.get(&uid) {
+                    if !is_replaceable_thread_sender_label(name) && m.sender != *name {
+                        m.sender = name.clone();
+                        changed = true;
+                    }
+                }
+            }
+        }
+    }
+
+    if !gid_to_uid.is_empty() || (!known_names.is_empty() && changed) {
+        let uin_write = uin.to_string();
+        let _ = tokio::task::spawn_blocking(move || -> Result<()> {
+            chat::with_account_storage_lock(|| -> Result<()> {
+                let db_path = store::db_path_for_account(&uin_write);
+                let mut store = MessageStore::open(&db_path)?;
+                if crate::account_manager::is_safe_uin(&uin_write) {
+                    store.ensure_storage_owner(&uin_write)?;
+                }
+                let _ = store.repair_global_sender_identities(&gid_to_uid, &known_names)?;
+                Ok(())
+            })
+        })
+        .await;
+    }
+
+    Ok(changed)
+}
+
 /// Download, decrypt, decompress, normalize, and persist a Sync V2 message batch (`batchType == 1`).
 pub async fn import_sync_v2_messages(s: &Session, url: &str, is_last: bool) -> Result<usize> {
     import_sync_v2_messages_inner(s, url, None, is_last).await

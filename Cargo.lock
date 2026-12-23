@@ -7087,7 +7087,7 @@ dependencies = [
 
 [[package]]
 name = "zaslop"
-version = "0.1.9-beta.3"
+version = "0.9.9-beta"
 dependencies = [
  "aes 0.8.4",
  "aes-gcm",
